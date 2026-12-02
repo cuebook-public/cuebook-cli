@@ -219,6 +219,49 @@ function looksLikeFlagToken(token: string): boolean {
   return false
 }
 
+function inspectRemainingTokens(
+  tokens: readonly string[],
+  startIndex: number,
+  flagMap: ReadonlyMap<string, { param: CatalogParam; negated: boolean }>,
+): { freePositionalCount: number; explicitParamNames: Set<string> } {
+  let freePositionalCount = 0
+  const explicitParamNames = new Set<string>()
+  let afterDashDash = false
+
+  for (let i = startIndex; i < tokens.length; i += 1) {
+    const tok = tokens[i]
+    if (tok === undefined) continue
+    if (!afterDashDash && tok === "--") {
+      afterDashDash = true
+      continue
+    }
+    if (afterDashDash || !looksLikeFlagToken(tok)) {
+      freePositionalCount += 1
+      continue
+    }
+
+    const eqIdx = tok.indexOf("=")
+    const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok
+    const hasInline = eqIdx >= 0
+    const entry = flagMap.get(flagName)
+    if (!entry) continue
+
+    explicitParamNames.add(entry.param.name)
+    if (entry.param.type === "boolean") {
+      if (!entry.negated && !hasInline) {
+        const next = tokens[i + 1]
+        if (next === "true" || next === "false") i += 1
+      }
+      continue
+    }
+    if (!hasInline && i + 1 < tokens.length && tokens[i + 1] !== "--") {
+      i += 1
+    }
+  }
+
+  return { freePositionalCount, explicitParamNames }
+}
+
 export function parseDynamicMethodArgs(
   method: CatalogMethod,
   tokens: readonly string[],
@@ -296,9 +339,39 @@ export function parseDynamicMethodArgs(
     }
 
     if (param.type === "string_array") {
-      const nextItems = coerceScalarParam(param, rawValue, flagName) as string[]
+      const collectedItems = [...(coerceScalarParam(param, rawValue, flagName) as string[])]
+      if (inlineValue === undefined) {
+        while (index + 1 < tokens.length) {
+          const peek = tokens[index + 1]
+          if (peek === undefined || peek === "--" || looksLikeFlagToken(peek)) {
+            break
+          }
+          const { freePositionalCount, explicitParamNames } = inspectRemainingTokens(
+            tokens,
+            index + 1,
+            flagMap,
+          )
+          const pendingSinglePositionals = method.params.filter(
+            (p) =>
+              p.positional &&
+              !p.variadic &&
+              p.name !== param.name &&
+              args[p.name] === undefined &&
+              !explicitParamNames.has(p.name),
+          ).length
+          const unfilledPositionalNeeded = Math.max(
+            0,
+            pendingSinglePositionals - positionalTokens.length,
+          )
+          if (freePositionalCount <= unfilledPositionalNeeded) {
+            break
+          }
+          index += 1
+          collectedItems.push(...(coerceScalarParam(param, peek, flagName) as string[]))
+        }
+      }
       const prev = Array.isArray(args[param.name]) ? (args[param.name] as string[]) : []
-      args[param.name] = [...prev, ...nextItems]
+      args[param.name] = [...prev, ...collectedItems]
     } else {
       args[param.name] = coerceScalarParam(param, rawValue, flagName)
     }

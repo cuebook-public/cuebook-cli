@@ -7,6 +7,7 @@ import {
   type CliScope,
   isCliScope,
   REFRESH_TIMEOUT_MS,
+  resolveEnvAccessToken,
 } from "./constants.js"
 import {
   authRequiredError,
@@ -31,6 +32,8 @@ export interface ResolveAuthTokenOptions {
   fetchImpl?: FetchLike
   now?: () => number
   lockOptions?: RefreshLockOptions
+  forceRefresh?: boolean
+  failedAccessToken?: string
 }
 
 export async function parseJsonBodySafe(response: Response): Promise<unknown> {
@@ -52,7 +55,7 @@ export async function resolveValidAccessToken(
 
   assertTrustedAuthOrigin(options.serverOrigin, env)
 
-  const envToken = env.CUEBOOK_ACCESS_TOKEN?.trim()
+  const envToken = resolveEnvAccessToken(env)
   if (envToken) {
     return { accessToken: envToken, source: "env" }
   }
@@ -86,11 +89,15 @@ export async function resolveValidAccessToken(
   }
 
   const accessExpiresMs = Date.parse(profile.accessExpiresAt)
-  if (Number.isFinite(accessExpiresMs) && accessExpiresMs - now() >= ACCESS_TOKEN_REFRESH_LEAD_MS) {
+  if (
+    !options.forceRefresh &&
+    Number.isFinite(accessExpiresMs) &&
+    accessExpiresMs - now() >= ACCESS_TOKEN_REFRESH_LEAD_MS
+  ) {
     return { accessToken: profile.accessToken, source: "file", profile }
   }
 
-  // Single-flight pre-refresh under file lock with mandatory Double-Checked re-read.
+  // Single-flight pre-refresh / passive-refresh under file lock with mandatory Double-Checked re-read.
   const lock = await acquireRefreshLock(options.store.configDir, options.serverOrigin, {
     ...options.lockOptions,
     now,
@@ -106,12 +113,22 @@ export async function resolveValidAccessToken(
       return { accessToken: reloaded.accessToken, source: "file", profile: reloaded }
     }
 
-    const reloadedAccessExpiresMs = Date.parse(reloaded.accessExpiresAt)
-    if (
-      Number.isFinite(reloadedAccessExpiresMs) &&
-      reloadedAccessExpiresMs - now() >= ACCESS_TOKEN_REFRESH_LEAD_MS
-    ) {
-      return { accessToken: reloaded.accessToken, source: "file", profile: reloaded }
+    if (options.forceRefresh) {
+      if (
+        options.failedAccessToken &&
+        reloaded.accessToken &&
+        reloaded.accessToken !== options.failedAccessToken
+      ) {
+        return { accessToken: reloaded.accessToken, source: "file", profile: reloaded }
+      }
+    } else {
+      const reloadedAccessExpiresMs = Date.parse(reloaded.accessExpiresAt)
+      if (
+        Number.isFinite(reloadedAccessExpiresMs) &&
+        reloadedAccessExpiresMs - now() >= ACCESS_TOKEN_REFRESH_LEAD_MS
+      ) {
+        return { accessToken: reloaded.accessToken, source: "file", profile: reloaded }
+      }
     }
 
     const sentRefreshToken = reloaded.refreshToken
@@ -241,7 +258,7 @@ export async function performAuthenticatedJsonRequest(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? 20_000
 
-  const auth = await resolveValidAccessToken({
+  let auth = await resolveValidAccessToken({
     serverOrigin: options.serverOrigin,
     store: options.store,
     env: options.env,
@@ -257,13 +274,16 @@ export async function performAuthenticatedJsonRequest(
     })
   }
 
-  const executeOnce = async (): Promise<unknown> => {
+  const canPassiveRefresh = (): boolean =>
+    auth.source === "file" && auth.profile?.tokenKind === "oauth_session"
+
+  const executeOnce = async (currentAuth: ResolvedAuthToken): Promise<unknown> => {
     let response: Response
     try {
       response = await fetchImpl(targetUrl.toString(), {
         method: options.method,
         headers: {
-          Authorization: `Bearer ${auth.accessToken}`,
+          Authorization: `Bearer ${currentAuth.accessToken}`,
           Accept: "application/json",
           ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
           "User-Agent": CLIENT_LABEL,
@@ -283,26 +303,76 @@ export async function performAuthenticatedJsonRequest(
     if (!response.ok) {
       throw mapApiErrorResponse(response.status, parsed, {
         serverOrigin: options.serverOrigin,
-        credentialSource: auth.source,
+        credentialSource: currentAuth.source,
         action: options.actionLabel,
       })
     }
     return parsed
   }
 
-  // Strict idempotency guard: non-read operations NEVER retry under any error!
+  // Strict idempotency guard: non-read operations NEVER replay the write request!
+  // However, if an oauth_session write hits 401 ACCESS_TOKEN_EXPIRED or GRACE_WINDOW_READ_ONLY,
+  // proactively heal local credentials before throwing so subsequent commands do not stay stuck.
   if (!options.allowRetry) {
-    const result = await executeOnce()
-    return { body: result, credentialSource: auth.source }
+    try {
+      const result = await executeOnce(auth)
+      return { body: result, credentialSource: auth.source }
+    } catch (error) {
+      if (
+        error instanceof CliError &&
+        canPassiveRefresh() &&
+        (error.code === "ACCESS_TOKEN_EXPIRED" || error.code === "GRACE_WINDOW_READ_ONLY")
+      ) {
+        await resolveValidAccessToken({
+          serverOrigin: options.serverOrigin,
+          store: options.store,
+          env: options.env,
+          fetchImpl,
+          now: options.now,
+          lockOptions: options.lockOptions,
+          forceRefresh: true,
+          failedAccessToken: auth.accessToken,
+        }).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
+  // Read operations: allow transient network retries + at most 1 passive refresh replay on 401 ACCESS_TOKEN_EXPIRED.
   try {
-    const result = await withTransientRetry(executeOnce)
+    const result = await withTransientRetry(() => executeOnce(auth))
     return { body: result, credentialSource: auth.source }
-  } catch (error) {
-    if (error instanceof CliError) throw error
+  } catch (firstError) {
+    if (
+      firstError instanceof CliError &&
+      firstError.code === "ACCESS_TOKEN_EXPIRED" &&
+      canPassiveRefresh()
+    ) {
+      auth = await resolveValidAccessToken({
+        serverOrigin: options.serverOrigin,
+        store: options.store,
+        env: options.env,
+        fetchImpl,
+        now: options.now,
+        lockOptions: options.lockOptions,
+        forceRefresh: true,
+        failedAccessToken: auth.accessToken,
+      })
+      try {
+        const replayResult = await withTransientRetry(() => executeOnce(auth))
+        return { body: replayResult, credentialSource: auth.source }
+      } catch (replayError) {
+        if (replayError instanceof CliError) throw replayError
+        throw new CliError(
+          `Request failed (${options.actionLabel}): ${replayError instanceof Error ? replayError.message : String(replayError)}`,
+          { code: "NETWORK_ERROR" },
+        )
+      }
+    }
+
+    if (firstError instanceof CliError) throw firstError
     throw new CliError(
-      `Request failed (${options.actionLabel}): ${error instanceof Error ? error.message : String(error)}`,
+      `Request failed (${options.actionLabel}): ${firstError instanceof Error ? firstError.message : String(firstError)}`,
       { code: "NETWORK_ERROR" },
     )
   }

@@ -108,6 +108,32 @@ export const SAMPLE_CATALOG_METHODS: CatalogMethod[] = [
     ],
   },
   {
+    id: "pack.variant.analyze",
+    domain: "pack",
+    action: "variant",
+    shortcut: true,
+    summary: "Analyze variant perception thesis.",
+    risk: "read",
+    requiredScopes: ["pack:read"],
+    params: [
+      { name: "thesis", flag: "--thesis", positional: true, required: true, type: "string" },
+      { name: "tickers", flag: "--tickers", type: "string_array" },
+    ],
+  },
+  {
+    id: "calendar.events.upcoming",
+    domain: "calendar",
+    action: "upcoming",
+    summary: "List upcoming corporate events.",
+    risk: "read",
+    requiredScopes: ["calendar:read"],
+    params: [
+      { name: "tickers", flag: "--tickers", type: "string_array" },
+      { name: "days", flag: "--days", type: "integer", default: 14 },
+      { name: "limit", flag: "--limit", type: "integer", default: 20 },
+    ],
+  },
+  {
     id: "watch.item.create",
     domain: "watch",
     action: "create",

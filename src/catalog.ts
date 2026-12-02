@@ -180,15 +180,19 @@ export class CatalogManager {
       return cached.catalog
     }
 
-    return this.fetchLiveOnce(cached?.catalog)
+    return this.fetchLiveOnce(cached ?? undefined)
   }
 
   async refreshOnceIfAllowed(): Promise<CliCatalog | null> {
     if (this.fetchedLive) return this.liveCatalog
-    return this.fetchLiveOnce()
+    const cached = await this.options.cacheStore.getEntry(this.options.serverOrigin)
+    return this.fetchLiveOnce(cached ?? undefined)
   }
 
-  private async fetchLiveOnce(fallbackOnNetworkError?: CliCatalog): Promise<CliCatalog> {
+  private async fetchLiveOnce(cachedEntry?: {
+    catalog: CliCatalog
+    etag?: string
+  }): Promise<CliCatalog> {
     if (this.fetchedLive && this.liveCatalog) {
       return this.liveCatalog
     }
@@ -196,41 +200,66 @@ export class CatalogManager {
     const url = new URL("/api/v1/cli/catalog", this.options.serverOrigin).toString()
 
     try {
-      const catalog = await withTransientRetry(async () => {
-        const response = await this.fetchImpl(url, {
-          method: "GET",
-          headers: {
+      const result = await withTransientRetry(
+        async (): Promise<{ catalog: CliCatalog; etag?: string }> => {
+          const headers: Record<string, string> = {
             Accept: "application/json",
             "User-Agent": this.options.userAgent,
-          },
-          signal: AbortSignal.timeout(10_000),
-        })
-        const text = await response.text()
-        let parsed: unknown = null
-        if (text) {
-          try {
-            parsed = JSON.parse(text)
-          } catch {
-            parsed = null
           }
-        }
-        if (!response.ok) {
-          throw mapApiErrorResponse(response.status, parsed, {
-            serverOrigin: this.options.serverOrigin,
-            credentialSource: "none",
-            action: "GET /api/v1/cli/catalog",
-          })
-        }
-        return validateCatalogPayload(parsed)
-      })
+          if (cachedEntry?.etag) {
+            headers["If-None-Match"] = cachedEntry.etag
+          }
 
-      this.liveCatalog = catalog
-      await this.options.cacheStore.setEntry(this.options.serverOrigin, catalog, this.now())
-      return catalog
+          const response = await this.fetchImpl(url, {
+            method: "GET",
+            headers,
+            signal: AbortSignal.timeout(10_000),
+          })
+
+          if (response.status === 304 && cachedEntry?.catalog) {
+            const nextEtag = response.headers.get("etag")?.trim() || cachedEntry.etag
+            return {
+              catalog: cachedEntry.catalog,
+              ...(nextEtag ? { etag: nextEtag } : {}),
+            }
+          }
+
+          const text = await response.text()
+          let parsed: unknown = null
+          if (text) {
+            try {
+              parsed = JSON.parse(text)
+            } catch {
+              parsed = null
+            }
+          }
+          if (!response.ok) {
+            throw mapApiErrorResponse(response.status, parsed, {
+              serverOrigin: this.options.serverOrigin,
+              credentialSource: "none",
+              action: "GET /api/v1/cli/catalog",
+            })
+          }
+          const nextEtag = response.headers.get("etag")?.trim() || undefined
+          return {
+            catalog: validateCatalogPayload(parsed),
+            ...(nextEtag ? { etag: nextEtag } : {}),
+          }
+        },
+      )
+
+      this.liveCatalog = result.catalog
+      await this.options.cacheStore.setEntry(
+        this.options.serverOrigin,
+        result.catalog,
+        this.now(),
+        result.etag,
+      )
+      return result.catalog
     } catch (error) {
-      if (fallbackOnNetworkError) {
-        this.liveCatalog = fallbackOnNetworkError
-        return fallbackOnNetworkError
+      if (cachedEntry?.catalog) {
+        this.liveCatalog = cachedEntry.catalog
+        return cachedEntry.catalog
       }
       if (error instanceof CliError) throw error
       throw new CliError(

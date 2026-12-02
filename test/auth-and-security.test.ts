@@ -386,4 +386,148 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       expect(docJson.data.checks.subscription.code).toBe("SUBSCRIPTION_REQUIRED")
     })
   })
+
+  it("cleans pending-auth.json on 404 DEVICE_CODE_NOT_FOUND and backs off on 429 RATE_LIMITED during device poll", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const nowMs = 1_700_000_000_000
+      const pendingStore = new PendingAuthStore(join(configDir, "pending-auth.json"))
+      const origin = "https://cuebook.app"
+
+      // 1. 404 DEVICE_CODE_NOT_FOUND -> deletes pending-auth.json and exits 2
+      await pendingStore.setPending(origin, {
+        deviceCode: "dc_missing_123",
+        userCode: "ABCD-1234",
+        verificationUrl: "https://cuebook.app/cli/auth",
+        expiresAt: new Date(nowMs + 600_000).toISOString(),
+        expiresAtMs: nowMs + 600_000,
+        intervalSeconds: 3,
+        requestedScopes: ["market:read"],
+        createdAt: new Date(nowMs).toISOString(),
+      })
+
+      const notFoundRes = await runCapturedCli(["auth", "login", "--complete", "--json"], {
+        configDir,
+        now: () => nowMs + 1_000,
+        fetchImpl: async () =>
+          jsonResponse(
+            {
+              error: {
+                code: "NOT_FOUND",
+                reason: "DEVICE_CODE_NOT_FOUND",
+                message: "Device code not found",
+              },
+            },
+            404,
+          ),
+      })
+      expect(notFoundRes.exitCode).toBe(2)
+      const notFoundErr = JSON.parse(notFoundRes.stderr)
+      expect(notFoundErr.error.code).toBe("DEVICE_CODE_NOT_FOUND")
+      expect(notFoundErr.error.hint).toBe("Run: cbk auth login --no-wait")
+      expect(await pendingStore.getPending(origin)).toBeNull()
+
+      // 2. 429 RATE_LIMITED -> backs off by retryAfterSeconds and succeeds on subsequent poll
+      await pendingStore.setPending(origin, {
+        deviceCode: "dc_ratelimited_123",
+        userCode: "EFGH-5678",
+        verificationUrl: "https://cuebook.app/cli/auth",
+        expiresAt: new Date(nowMs + 600_000).toISOString(),
+        expiresAtMs: nowMs + 600_000,
+        intervalSeconds: 3,
+        requestedScopes: ["market:read"],
+        createdAt: new Date(nowMs).toISOString(),
+      })
+
+      let currentNow = nowMs
+      const sleepDelays: number[] = []
+      let pollCount = 0
+
+      const rateLimitedOk = await runCapturedCli(
+        ["auth", "login", "--complete", "--wait-seconds", "20", "--json"],
+        {
+          configDir,
+          now: () => currentNow,
+          sleep: async (ms) => {
+            sleepDelays.push(ms)
+            currentNow += ms
+          },
+          fetchImpl: async () => {
+            pollCount += 1
+            if (pollCount === 1) {
+              return jsonResponse(
+                {
+                  error: {
+                    code: "TOO_MANY_REQUESTS",
+                    reason: "RATE_LIMITED",
+                    message: "Slow down",
+                    retryAfterSeconds: 7,
+                  },
+                },
+                429,
+              )
+            }
+            return jsonResponse({
+              status: "approved",
+              tokenId: "019-rl",
+              tokenKind: "oauth_session",
+              accessToken: "cbk_at_after_ratelimit_1234567890",
+              refreshToken: "cbk_rt_after_ratelimit_1234567890",
+              grantedScopes: ["market:read"],
+              accessExpiresInSeconds: 7200,
+              refreshExpiresAt: new Date(currentNow + 30 * 86400_000).toISOString(),
+            })
+          },
+        },
+      )
+
+      expect(rateLimitedOk.exitCode).toBe(0)
+      expect(pollCount).toBe(2)
+      expect(sleepDelays).toEqual([7_000])
+      expect(await pendingStore.getPending(origin)).toBeNull()
+    })
+  })
+
+  it("supports CBK_BASE_URL and CBK_TOKEN aliases as secondary fallbacks", async () => {
+    expect(resolveServerOrigin(undefined, { CBK_BASE_URL: "https://cuebook.xyz" })).toBe(
+      "https://cuebook.xyz",
+    )
+    expect(
+      resolveServerOrigin(undefined, {
+        CUEBOOK_SERVER_URL: "https://cuebook.app",
+        CBK_BASE_URL: "https://cuebook.xyz",
+      }),
+    ).toBe("https://cuebook.app")
+
+    await withTempConfigDir(async (configDir) => {
+      let seenOrigin = ""
+      let seenAuth: string | null = null
+      const res = await runCapturedCli(["whoami"], {
+        configDir,
+        env: {
+          CBK_BASE_URL: "https://cuebook.xyz",
+          CBK_TOKEN: "cbk_pat_alias_fallback_token_123456",
+        },
+        fetchImpl: async (input, init) => {
+          seenOrigin = new URL(String(input)).origin
+          seenAuth = new Headers(init?.headers).get("Authorization")
+          return jsonResponse({
+            user: { id: "u1", email: "alias@cuebook.app", handle: null },
+            tokenKind: "pat",
+            scopes: ["market:read"],
+            accessTier: "allowlist",
+          })
+        },
+      })
+      expect(res.exitCode).toBe(0)
+      expect(seenOrigin).toBe("https://cuebook.xyz")
+      expect(seenAuth).toBe("Bearer cbk_pat_alias_fallback_token_123456")
+
+      const offlineStatus = await runCapturedCli(["auth", "status", "--offline"], {
+        configDir,
+        env: { CBK_TOKEN: "cbk_pat_alias_fallback_token_123456" },
+      })
+      expect(offlineStatus.exitCode).toBe(0)
+      expect(JSON.parse(offlineStatus.stdout).data.source).toBe("env")
+    })
+  })
 })

@@ -74,6 +74,54 @@ describe("Two-phase deterministic CLI parser & string fidelity", () => {
       expectedArgs: { ticker: "0700", kw: "cloud", forms: ["10-K", "10-Q", "8-K"] },
     },
     {
+      name: "parses space-separated named string_array (--forms 10-K 10-Q 8-K --limit 5)",
+      argv: [
+        "filings",
+        "scan",
+        "NVDA",
+        "--kw",
+        "export controls",
+        "--forms",
+        "10-K",
+        "10-Q",
+        "8-K",
+        "--limit",
+        "5",
+        "--json",
+      ],
+      expectedMethod: "filings.edgar.scan",
+      expectedArgs: {
+        ticker: "NVDA",
+        kw: "export controls",
+        forms: ["10-K", "10-Q", "8-K"],
+        limit: 5,
+      },
+    },
+    {
+      name: "parses space-separated --tickers on flag-only command (calendar upcoming --tickers NVDA TSM 0700 --days 14)",
+      argv: ["calendar", "upcoming", "--tickers", "NVDA", "TSM", "0700", "--days", "14", "--json"],
+      expectedMethod: "calendar.events.upcoming",
+      expectedArgs: { tickers: ["NVDA", "TSM", "0700"], days: 14 },
+    },
+    {
+      name: "parses pack +variant <thesis> --tickers NVDA MU --json",
+      argv: ["pack", "+variant", "AI capex slows", "--tickers", "NVDA", "MU", "--json"],
+      expectedMethod: "pack.variant.analyze",
+      expectedArgs: { thesis: "AI capex slows", tickers: ["NVDA", "MU"] },
+    },
+    {
+      name: "stops greedy string_array consumption to preserve trailing required single positional (--forms 10-K NVDA --kw x)",
+      argv: ["filings", "scan", "--forms", "10-K", "NVDA", "--kw", "x"],
+      expectedMethod: "filings.edgar.scan",
+      expectedArgs: { ticker: "NVDA", kw: "x", forms: ["10-K"] },
+    },
+    {
+      name: "consumes multi-value string_array while still leaving exact slot for trailing single positional (--forms 10-K 10-Q NVDA --kw x)",
+      argv: ["filings", "scan", "--forms", "10-K", "10-Q", "NVDA", "--kw", "x"],
+      expectedMethod: "filings.edgar.scan",
+      expectedArgs: { ticker: "NVDA", kw: "x", forms: ["10-K", "10-Q"] },
+    },
+    {
       name: "treats tokens after '--' as literal strings even if prefixed with dashes",
       argv: ["market", "quote", "--", "0700", "--weird-symbol"],
       expectedMethod: "market.quotes.get",
@@ -233,6 +281,51 @@ describe("Two-phase deterministic CLI parser & string fidelity", () => {
           { symbol: "NVDA", price: 142.5 },
         ],
       })
+    })
+  })
+
+  it("sends If-None-Match with cached ETag and refreshes TTL on HTTP 304 Not Modified", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const cache = new CatalogCacheStore(join(configDir, "catalog-cache.json"))
+      const t0 = 1_700_000_000_000
+
+      // 1. Cold fetch returns 200 with ETag
+      const coldRun = await runCapturedCli(["tools", "list", "--json"], {
+        configDir,
+        now: () => t0,
+        fetchImpl: async () =>
+          new Response(JSON.stringify(makeSampleCatalog()), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              ETag: 'W/"catalog-etag-v1"',
+            },
+          }),
+      })
+      expect(coldRun.exitCode).toBe(0)
+      const storedAfterCold = await cache.getEntry("https://cuebook.app")
+      expect(storedAfterCold?.etag).toBe('W/"catalog-etag-v1"')
+      expect(storedAfterCold?.fetchedAtMs).toBe(t0)
+
+      // 2. Past 5m soft TTL: sends If-None-Match and handles 304 Not Modified with empty body
+      let sentIfNoneMatch: string | null = null
+      const t1 = t0 + 10 * 60_000
+      const revalRun = await runCapturedCli(["tools", "list", "--json"], {
+        configDir,
+        now: () => t1,
+        fetchImpl: async (_input, init) => {
+          sentIfNoneMatch = new Headers(init?.headers).get("If-None-Match")
+          return new Response(null, {
+            status: 304,
+            headers: { ETag: 'W/"catalog-etag-v1"' },
+          })
+        },
+      })
+      expect(revalRun.exitCode).toBe(0)
+      expect(sentIfNoneMatch).toBe('W/"catalog-etag-v1"')
+      const storedAfter304 = await cache.getEntry("https://cuebook.app")
+      expect(storedAfter304?.fetchedAtMs).toBe(t1)
+      expect(storedAfter304?.etag).toBe('W/"catalog-etag-v1"')
     })
   })
 })

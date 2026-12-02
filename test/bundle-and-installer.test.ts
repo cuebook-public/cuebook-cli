@@ -39,6 +39,14 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
       const binDir = join(homeDir, ".local", "bin")
       const shareDir = join(homeDir, ".local", "share", "cuebook")
       const installScript = join(repoRoot, "install.sh")
+      const installScriptSource = await readFile(installScript, "utf8")
+      const expectedAnchor = [
+        'RAW_ORIGIN="$',
+        "{CUEBOOK_INSTALL_ORIGIN:-$",
+        '{CUEBOOK_SERVER_URL:-https://cuebook.app}}"',
+      ].join("")
+      expect(installScriptSource).toContain(expectedAnchor)
+      expect(installScriptSource).toContain("CBK_BASE_URL")
       const realBundle = join(repoRoot, "dist", "cbk.mjs")
       const realShaFile = join(repoRoot, "dist", "cbk.mjs.sha256")
 

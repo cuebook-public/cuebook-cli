@@ -100,6 +100,10 @@ function isLoopbackHostname(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]"
 }
 
+export function resolveEnvAccessToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.CUEBOOK_ACCESS_TOKEN?.trim() || env.CBK_TOKEN?.trim() || undefined
+}
+
 export function resolveServerOrigin(
   explicitServer?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -107,6 +111,7 @@ export function resolveServerOrigin(
   const candidate =
     explicitServer?.trim() ||
     env.CUEBOOK_SERVER_URL?.trim() ||
+    env.CBK_BASE_URL?.trim() ||
     env.CUEBOOK_MCP_URL?.trim() ||
     DEFAULT_SERVER_ORIGIN
 

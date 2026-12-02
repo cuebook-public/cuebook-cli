@@ -51,6 +51,7 @@ interface PendingAuthFileV1 {
 export interface CachedCatalogEntry {
   fetchedAtMs: number
   catalog: CliCatalog
+  etag?: string
 }
 
 interface CatalogCacheFileV1 {
@@ -327,10 +328,15 @@ export class CatalogCacheStore {
     serverOrigin: string,
     catalog: CliCatalog,
     fetchedAtMs = Date.now(),
+    etag?: string,
   ): Promise<void> {
     const state = await this.readState()
     const key = normalizeOriginBucketKey(serverOrigin)
-    state.origins[key] = { fetchedAtMs, catalog }
+    state.origins[key] = {
+      fetchedAtMs,
+      catalog,
+      ...(etag ? { etag } : {}),
+    }
     await writeAtomicSecureJson(this.path, state)
   }
 
@@ -361,6 +367,7 @@ export class CatalogCacheStore {
           origins[origin] = {
             fetchedAtMs: value.fetchedAtMs,
             catalog: value.catalog as unknown as CliCatalog,
+            ...(typeof value.etag === "string" && value.etag ? { etag: value.etag } : {}),
           }
         }
       }

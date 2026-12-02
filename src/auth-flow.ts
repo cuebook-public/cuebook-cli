@@ -8,6 +8,7 @@ import {
   type CliScope,
   isCliScope,
   mergeScopes,
+  resolveEnvAccessToken,
   resolveRequestedScopes,
 } from "./constants.js"
 import { authRequiredError, CliError, mapApiErrorResponse } from "./errors.js"
@@ -32,6 +33,11 @@ export interface AuthFlowDependencies {
 }
 
 const STATIC_PAT_PATTERN = /^cbk_pat_[A-Za-z0-9_-]{12,}$/
+const TERMINAL_POLL_ERROR_CODES = new Set([
+  "AUTHORIZATION_DENIED",
+  "DEVICE_CODE_EXPIRED",
+  "DEVICE_CODE_NOT_FOUND",
+])
 
 async function bestEffortRevokePreviousToken(
   serverOrigin: string,
@@ -109,6 +115,34 @@ async function pollUntilResolved(options: {
 
     const body = await parseJsonBodySafe(response)
     if (!response.ok) {
+      const errEnvelope = isRecord(body) && isRecord(body.error) ? body.error : undefined
+      const errReason = typeof errEnvelope?.reason === "string" ? errEnvelope.reason : undefined
+
+      if (response.status === 404 && errReason === "DEVICE_CODE_NOT_FOUND") {
+        const msg =
+          typeof errEnvelope?.message === "string" && errEnvelope.message.trim().length > 0
+            ? errEnvelope.message
+            : "Device authorization code was not found or has already been consumed."
+        throw authRequiredError(msg, "DEVICE_CODE_NOT_FOUND", "Run: cbk auth login --no-wait")
+      }
+
+      if (response.status === 429 || errReason === "RATE_LIMITED") {
+        const retryAfterSec =
+          typeof errEnvelope?.retryAfterSeconds === "number" && errEnvelope.retryAfterSeconds > 0
+            ? errEnvelope.retryAfterSeconds
+            : 5
+        intervalMs = Math.max(intervalMs, Math.floor(retryAfterSec * 1000))
+        if (options.now() + intervalMs > deadline) {
+          throw authRequiredError(
+            "Device authorization is still pending browser approval.",
+            "AUTHORIZATION_PENDING",
+            "Approve the code in your browser, then run: cbk auth login --complete",
+          )
+        }
+        await options.sleep(intervalMs)
+        continue
+      }
+
       throw mapApiErrorResponse(response.status, body, {
         serverOrigin: options.serverOrigin,
         credentialSource: "none",
@@ -285,10 +319,7 @@ export async function runAuthLogin(
         now,
       })
     } catch (error) {
-      if (
-        error instanceof CliError &&
-        (error.code === "AUTHORIZATION_DENIED" || error.code === "DEVICE_CODE_EXPIRED")
-      ) {
+      if (error instanceof CliError && TERMINAL_POLL_ERROR_CODES.has(error.code)) {
         await deps.pendingStore.deletePending(deps.serverOrigin).catch(() => undefined)
       }
       throw error
@@ -463,10 +494,7 @@ export async function runAuthLogin(
       now,
     })
   } catch (error) {
-    if (
-      error instanceof CliError &&
-      (error.code === "AUTHORIZATION_DENIED" || error.code === "DEVICE_CODE_EXPIRED")
-    ) {
+    if (error instanceof CliError && TERMINAL_POLL_ERROR_CODES.has(error.code)) {
       await deps.pendingStore.deletePending(deps.serverOrigin).catch(() => undefined)
     }
     throw error
@@ -541,7 +569,7 @@ export async function runAuthStatus(
   const now = deps.now ?? Date.now
 
   if (offline) {
-    const envToken = env.CUEBOOK_ACCESS_TOKEN?.trim()
+    const envToken = resolveEnvAccessToken(env)
     if (envToken) {
       return {
         ok: true,
