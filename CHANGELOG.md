@@ -4,26 +4,28 @@ All notable changes to Cuebook CLI will be documented here.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+### Added
+
+- Zero runtime third-party dependency architecture and self-contained single-file bundle (`dist/cbk.mjs` + SHA-256 digest).
+- Zero-`sudo` POSIX `install.sh` with automatic Node >= 20 detection across system, Homebrew, Volta, and nvm, plus runtime fallback wrapper.
+- Device Code Split-Flow authentication (`auth login --no-wait` / `--complete`), `--domain` & `--scope` least-privilege authorization across 11 scopes, and `--token-stdin` static PAT support.
+- Lock-guarded single-flight local token pre-refresh (`refresh-<originHash>.lock`) with deadlock recovery and double-checked credential reloads.
+- Deterministic two-phase CLI parser preserving string tickers (such as `"0700"`), dynamic catalog caching with on-demand unknown-flag refresh, field projection (`--fields`), and raw `cbk api` escape hatch.
+
+### Removed
+
+- Legacy MCP SDK runtime dependency, local loopback OAuth callback server, and simulated `paper` commands.
+
 ## [0.1.1] - 2026-07-17
 
 ### Fixed
 
-- Retry transient network resets during MCP connection setup and idempotent read operations.
-- Keep write-capable Tool calls single-attempt, even when a connection resets.
+- Retry transient network resets during connection setup and idempotent read operations.
 
 ## [0.1.0] - 2026-07-17
 
 ### Added
 
-- OAuth 2.1 and PKCE login against Cuebook's remote MCP server.
-- Persistent, owner-only local credential storage.
-- Live MCP tool discovery and generic JSON tool calls.
-- Friendly commands for assets, market state, published Cues, paper portfolio,
-  and simulated order previews.
-- Fail-closed confirmation for write-capable and unknown tools.
-- Connection management and diagnostic commands.
-- English and Simplified Chinese documentation.
-
-[Unreleased]: https://github.com/cuebook-public/cuebook-cli/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/cuebook-public/cuebook-cli/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/cuebook-public/cuebook-cli/releases/tag/v0.1.0
+- Initial Cuebook CLI release.
