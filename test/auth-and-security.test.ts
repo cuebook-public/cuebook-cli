@@ -1,0 +1,389 @@
+import { stat, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { Readable } from "node:stream"
+import { describe, expect, it } from "vitest"
+import { resolveBrowserCommand } from "../src/browser.js"
+import { CatalogCacheStore, ConfigStore, PendingAuthStore } from "../src/config-store.js"
+import { CLI_SCOPES, resolveServerOrigin } from "../src/constants.js"
+import { jsonResponse, makeSampleCatalog, runCapturedCli, withTempConfigDir } from "./helpers.js"
+
+describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety", () => {
+  it("defines exact 11 ordered CLI_SCOPES and strips legacy /mcp suffix", () => {
+    expect(CLI_SCOPES).toEqual([
+      "market:read",
+      "assets:read",
+      "filings:read",
+      "smart:read",
+      "kol:read",
+      "scout:read",
+      "calendar:read",
+      "pack:read",
+      "me:read",
+      "watch:read",
+      "watch:write",
+    ])
+    expect(resolveServerOrigin(undefined, { CUEBOOK_MCP_URL: "https://cuebook.xyz/mcp" })).toBe(
+      "https://cuebook.xyz",
+    )
+    expect(resolveServerOrigin(undefined, {})).toBe("https://cuebook.app")
+  })
+
+  it("smoothly upgrades legacy v1 credentials.json as empty v2 config without throwing", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const credPath = join(configDir, "credentials.json")
+      await writeFile(
+        credPath,
+        JSON.stringify({ version: 1, profiles: { "https://cuebook.xyz/mcp": { tokens: {} } } }),
+        "utf8",
+      )
+      const store = new ConfigStore(credPath)
+      expect(await store.getProfile("https://cuebook.app")).toBeNull()
+    })
+  })
+
+  it("executes Split-Flow with 0600 permissions, zero deviceCode stdout leak, scope union, and old slot revocation", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const baseMs = 1_700_000_000_000
+      const credStore = new ConfigStore(join(configDir, "credentials.json"))
+
+      // Seed existing unexpired oauth_session with ["market:read"]
+      await credStore.setProfile("https://cuebook.xyz", {
+        tokenKind: "oauth_session",
+        tokenId: "019-old",
+        accessToken: "cbk_at_old_session_token_1234567890",
+        refreshToken: "cbk_rt_old_refresh_token_1234567890",
+        grantedScopes: ["market:read"],
+        accessExpiresAt: new Date(baseMs + 3600_000).toISOString(),
+        refreshExpiresAt: new Date(baseMs + 10 * 86400_000).toISOString(),
+      })
+
+      let capturedRequestedScopes: string[] = []
+      const secretDeviceCode = "dc_SUPER_SECRET_NEVER_PRINT_ME_1234567890"
+
+      // Step 1: --no-wait --json with --scope filings:read (without --replace -> merges with market:read!)
+      const startRes = await runCapturedCli(
+        [
+          "auth",
+          "login",
+          "--server",
+          "https://cuebook.xyz",
+          "--scope",
+          "filings:read",
+          "--no-wait",
+          "--json",
+        ],
+        {
+          configDir,
+          now: () => baseMs,
+          fetchImpl: async (input, init) => {
+            expect(String(input)).toBe("https://cuebook.xyz/api/v1/cli/device/start")
+            const reqBody = JSON.parse(String(init?.body))
+            capturedRequestedScopes = reqBody.requestedScopes
+            return jsonResponse({
+              deviceCode: secretDeviceCode,
+              userCode: "WXYZ-6789",
+              verificationUrl: "https://cuebook.xyz/cli/auth",
+              expiresAt: "2026-12-02T10:10:00Z",
+              expiresInSeconds: 600,
+              intervalSeconds: 3,
+              requestedScopes: reqBody.requestedScopes,
+            })
+          },
+        },
+      )
+
+      expect(startRes.exitCode).toBe(0)
+      expect(capturedRequestedScopes).toEqual(["market:read", "filings:read"])
+
+      // CRITICAL: secret deviceCode must NEVER appear in stdout or stderr!
+      expect(startRes.stdout).not.toContain(secretDeviceCode)
+      expect(startRes.stderr).not.toContain(secretDeviceCode)
+      const startJson = JSON.parse(startRes.stdout)
+      expect(startJson).toEqual({
+        ok: true,
+        data: {
+          userCode: "WXYZ-6789",
+          verificationUrl: "https://cuebook.xyz/cli/auth",
+          expiresInSeconds: 600,
+          intervalSeconds: 3,
+          requestedScopes: ["market:read", "filings:read"],
+        },
+      })
+
+      if (process.platform !== "win32") {
+        const dirMode = (await stat(configDir)).mode & 0o777
+        const pendingMode = (await stat(join(configDir, "pending-auth.json"))).mode & 0o777
+        expect(dirMode).toBe(0o700)
+        expect(pendingMode).toBe(0o600)
+      }
+
+      // Step 2: --complete exchanges deviceCode, computes local accessExpiresAt from accessExpiresInSeconds,
+      // cleans pending-auth.json, and revokes previous token slot via DELETE /api/v1/cli/tokens/self!
+      let revokedOldBearer: string | null = null
+      const completeNowMs = baseMs + 5_000
+      const completeRes = await runCapturedCli(
+        ["auth", "login", "--server", "https://cuebook.xyz", "--complete", "--json"],
+        {
+          configDir,
+          now: () => completeNowMs,
+          fetchImpl: async (input, init) => {
+            const url = String(input)
+            if (url.endsWith("/api/v1/cli/device/poll")) {
+              const pollReq = JSON.parse(String(init?.body))
+              expect(pollReq.deviceCode).toBe(secretDeviceCode)
+              return jsonResponse({
+                status: "approved",
+                tokenId: "019-new",
+                tokenKind: "oauth_session",
+                accessToken: "cbk_at_new_session_token_9999999999",
+                refreshToken: "cbk_rt_new_refresh_token_9999999999",
+                tokenPrefix: "cbk_at_new_ses",
+                grantedScopes: ["market:read", "filings:read"],
+                // Deliberately skewed server wall-clock to verify client uses completeNowMs + 7200*1000
+                accessExpiresAt: "2099-01-01T00:00:00Z",
+                accessExpiresInSeconds: 7200,
+                refreshExpiresAt: new Date(completeNowMs + 30 * 86400_000).toISOString(),
+                user: { id: "u-1", email: "dev@cuebook.app", handle: "born" },
+              })
+            }
+            if (url.endsWith("/api/v1/cli/tokens/self") && init?.method === "DELETE") {
+              revokedOldBearer = new Headers(init.headers).get("Authorization")
+              return jsonResponse({ id: "019-old", revoked: true })
+            }
+            throw new Error(`Unexpected URL ${url}`)
+          },
+        },
+      )
+
+      expect(completeRes.exitCode).toBe(0)
+      expect(completeRes.stdout).not.toContain("cbk_at_new_session_token_9999999999")
+      expect(completeRes.stdout).not.toContain("cbk_rt_new_refresh_token_9999999999")
+      expect(revokedOldBearer).toBe("Bearer cbk_at_old_session_token_1234567890")
+
+      const saved = await credStore.getProfile("https://cuebook.xyz")
+      expect(saved?.accessExpiresAt).toBe(new Date(completeNowMs + 7200 * 1000).toISOString())
+      expect(saved?.grantedScopes).toEqual(["market:read", "filings:read"])
+
+      const pendingStore = new PendingAuthStore(join(configDir, "pending-auth.json"))
+      expect(await pendingStore.getPending("https://cuebook.xyz")).toBeNull()
+    })
+  })
+
+  it("supports --token-stdin for static PAT and resolves native browser commands safely", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const pat = "cbk_pat_abcdefghijklmnopqrstuvwxyz0123456789"
+      const res = await runCapturedCli(["auth", "login", "--token-stdin"], {
+        configDir,
+        stdin: Readable.from([`${pat}\n`]),
+      })
+      expect(res.exitCode).toBe(0)
+      const stored = await new ConfigStore(join(configDir, "credentials.json")).getProfile(
+        "https://cuebook.app",
+      )
+      expect(stored?.tokenKind).toBe("pat")
+      expect(stored?.accessToken).toBe(pat)
+    })
+
+    expect(resolveBrowserCommand("https://cuebook.app/cli/auth", "darwin")).toEqual({
+      command: "open",
+      args: ["https://cuebook.app/cli/auth"],
+    })
+    expect(resolveBrowserCommand("https://cuebook.app/cli/auth", "linux")).toEqual({
+      command: "xdg-open",
+      args: ["https://cuebook.app/cli/auth"],
+    })
+    expect(resolveBrowserCommand("https://cuebook.app/cli/auth", "win32")).toEqual({
+      command: "cmd",
+      args: ["/c", "start", "", "https://cuebook.app/cli/auth"],
+    })
+    expect(resolveBrowserCommand("https://cuebook.app/cli/auth&calc", "win32")).toBeNull()
+  })
+
+  it("blocks untrusted custom servers from receiving Authorization headers unless CUEBOOK_ALLOW_CUSTOM_SERVER=1", async () => {
+    await withTempConfigDir(async (configDir) => {
+      let networkCalls = 0
+      const blocked = await runCapturedCli(
+        ["whoami", "--server", "https://cuebook.app.evil.example"],
+        {
+          configDir,
+          env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+          fetchImpl: async () => {
+            networkCalls += 1
+            return jsonResponse({})
+          },
+        },
+      )
+      expect(blocked.exitCode).toBe(1)
+      expect(networkCalls).toBe(0)
+      expect(JSON.parse(blocked.stderr).error.code).toBe("UNTRUSTED_SERVER_ORIGIN")
+
+      const allowed = await runCapturedCli(
+        ["whoami", "--server", "https://custom.enterprise.internal"],
+        {
+          configDir,
+          env: {
+            CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890",
+            CUEBOOK_ALLOW_CUSTOM_SERVER: "1",
+          },
+          fetchImpl: async () =>
+            jsonResponse({
+              user: { id: "u1", email: "a@b.com", handle: null },
+              tokenKind: "pat",
+              scopes: ["market:read"],
+              accessTier: "allowlist",
+            }),
+        },
+      )
+      expect(allowed.exitCode).toBe(0)
+      expect(JSON.parse(allowed.stdout).ok).toBe(true)
+    })
+  })
+
+  it("enforces exit 10 locally on unconfirmed writes and NEVER retries failed writes (attempts = 1)", async () => {
+    await withTempConfigDir(async (configDir) => {
+      const nowMs = 1_700_000_000_000
+      await new CatalogCacheStore(join(configDir, "catalog-cache.json")).setEntry(
+        "https://cuebook.app",
+        makeSampleCatalog(),
+        nowMs,
+      )
+
+      let writeNetworkCalls = 0
+      const unconfirmed = await runCapturedCli(["watch", "stop", "todo-001"], {
+        configDir,
+        now: () => nowMs + 1_000,
+        env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        fetchImpl: async () => {
+          writeNetworkCalls += 1
+          return jsonResponse({})
+        },
+      })
+      expect(unconfirmed.exitCode).toBe(10)
+      expect(writeNetworkCalls).toBe(0)
+      const errJson = JSON.parse(unconfirmed.stderr)
+      expect(errJson).toEqual({
+        ok: false,
+        error: {
+          type: "confirmation_required",
+          code: "CONFIRMATION_REQUIRED",
+          message: expect.any(String),
+          hint: "add --yes to confirm",
+          risk: {
+            level: "high-risk-write",
+            action: "watch.item.stop",
+          },
+        },
+      })
+
+      // Confirmed write encountering transient ECONNRESET MUST NOT retry (strictly 1 attempt!)
+      let confirmedWriteAttempts = 0
+      const failedWrite = await runCapturedCli(["watch", "stop", "todo-001", "--yes"], {
+        configDir,
+        now: () => nowMs + 1_000,
+        env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        fetchImpl: async () => {
+          confirmedWriteAttempts += 1
+          const err = Object.assign(new Error("socket hang up"), { code: "ECONNRESET" })
+          throw err
+        },
+      })
+      expect(failedWrite.exitCode).toBe(1)
+      expect(confirmedWriteAttempts).toBe(1)
+
+      // Conversely, read operation retries transient ECONNRESET and succeeds on attempt 3
+      let readAttempts = 0
+      const retriedRead = await runCapturedCli(["market", "quote", "NVDA"], {
+        configDir,
+        now: () => nowMs + 1_000,
+        env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        fetchImpl: async () => {
+          readAttempts += 1
+          if (readAttempts < 3) {
+            throw Object.assign(new Error("fetch failed"), { code: "ECONNRESET" })
+          }
+          return jsonResponse({
+            ok: true,
+            method: "market.quotes.get",
+            asOf: "2026-12-02T10:00:00Z",
+            accessTier: "allowlist",
+            warnings: [],
+            citations: [],
+            data: { quotes: [{ symbol: "NVDA", price: 140 }] },
+          })
+        },
+      })
+      expect(retriedRead.exitCode).toBe(0)
+      expect(readAttempts).toBe(3)
+    })
+  })
+
+  it("validates 'cbk api' single-slash same-origin paths, write confirmation, INSUFFICIENT_SCOPE env hint, and doctor exit codes", async () => {
+    await withTempConfigDir(async (configDir) => {
+      // Forbid //evil.com and /\evil.com
+      for (const badPath of ["//evil.com/steal", "/\\evil.com/steal", "api/v1/cli/whoami"]) {
+        const bad = await runCapturedCli(["api", "GET", badPath], {
+          configDir,
+          env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        })
+        expect(bad.exitCode).toBe(1)
+        expect(JSON.parse(bad.stderr).error.code).toBe("INVALID_API_PATH")
+      }
+
+      // Non-GET cbk api without --yes returns exit 10 locally
+      const apiPostNoYes = await runCapturedCli(
+        ["api", "POST", "/api/v1/cli/invoke", "--data", '{"method":"market.overview.get"}'],
+        {
+          configDir,
+          env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        },
+      )
+      expect(apiPostNoYes.exitCode).toBe(10)
+
+      // INSUFFICIENT_SCOPE with CUEBOOK_ACCESS_TOKEN env gives PAT/env specific hint and passes missingScopes
+      const scopeErr = await runCapturedCli(["api", "GET", "/api/v1/cli/whoami"], {
+        configDir,
+        env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        fetchImpl: async () =>
+          jsonResponse(
+            {
+              error: {
+                code: "FORBIDDEN",
+                reason: "INSUFFICIENT_SCOPE",
+                message: "Missing required scope",
+                missingScopes: ["watch:write"],
+              },
+            },
+            403,
+          ),
+      })
+      expect(scopeErr.exitCode).toBe(2)
+      const parsedScopeErr = JSON.parse(scopeErr.stderr)
+      expect(parsedScopeErr.error.missingScopes).toEqual(["watch:write"])
+      expect(parsedScopeErr.error.hint).toContain("CUEBOOK_ACCESS_TOKEN")
+      expect(parsedScopeErr.error.hint).toContain("/cli/auth")
+
+      // doctor returns exit 2 on missing subscription while writing structured report to stdout
+      const docNoSub = await runCapturedCli(["doctor"], {
+        configDir,
+        env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
+        fetchImpl: async (input) => {
+          if (String(input).endsWith("/api/v1/cli/catalog")) {
+            return jsonResponse(makeSampleCatalog())
+          }
+          return jsonResponse({
+            user: { id: "u1", email: "free@example.com", handle: null },
+            tokenKind: "pat",
+            scopes: ["market:read"],
+            accessTier: "none",
+            subscriptionExpiresAt: null,
+          })
+        },
+      })
+      expect(docNoSub.exitCode).toBe(2)
+      expect(docNoSub.stderr).toBe("")
+      const docJson = JSON.parse(docNoSub.stdout)
+      expect(docJson.ok).toBe(false)
+      expect(docJson.data.checks.subscription.code).toBe("SUBSCRIPTION_REQUIRED")
+    })
+  })
+})

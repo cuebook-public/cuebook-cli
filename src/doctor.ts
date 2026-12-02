@@ -1,45 +1,174 @@
-import { authStatus } from "./auth-flow.js"
+import { type FetchLike, validateCatalogPayload } from "./catalog.js"
 import type { ConfigStore } from "./config-store.js"
+import { CLIENT_LABEL, isTrustedAuthOrigin, VERSION } from "./constants.js"
+import { CliError, EXIT_AUTH_OR_SCOPE, EXIT_ERROR, EXIT_OK } from "./errors.js"
+import { parseJsonBodySafe, performAuthenticatedJsonRequest } from "./http-client.js"
+import type { RefreshLockOptions } from "./refresh-lock.js"
+import { withTransientRetry } from "./retry.js"
+import { isRecord } from "./utils.js"
 
-interface ProbeResult {
-  ok: boolean
-  status?: number
-  error?: string
+export interface DoctorDependencies {
+  serverOrigin: string
+  configStore: ConfigStore
+  env?: NodeJS.ProcessEnv
+  fetchImpl?: FetchLike
+  now?: () => number
+  lockOptions?: RefreshLockOptions
 }
 
-async function probe(url: string): Promise<ProbeResult> {
-  let lastResult: ProbeResult = { ok: false, error: "metadata probe did not run" }
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const response = await fetch(url, { headers: { Accept: "application/json" } })
+export interface DoctorExecutionResult {
+  exitCode: number
+  envelope: {
+    ok: boolean
+    data: Record<string, unknown>
+  }
+}
+
+export async function executeDoctor(deps: DoctorDependencies): Promise<DoctorExecutionResult> {
+  const env = deps.env ?? process.env
+  const fetchImpl = deps.fetchImpl ?? globalThis.fetch
+  const trustedOrigin = isTrustedAuthOrigin(deps.serverOrigin, env)
+
+  let networkFailed = false
+  let authOrSubFailed = false
+
+  // 1. Probe public catalog
+  let catalogCheck: Record<string, unknown>
+  try {
+    const catalogUrl = new URL("/api/v1/cli/catalog", deps.serverOrigin).toString()
+    const catalog = await withTransientRetry(async () => {
+      const response = await fetchImpl(catalogUrl, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": CLIENT_LABEL,
+        },
+        signal: AbortSignal.timeout(10_000),
+      })
+      const body = await parseJsonBodySafe(response)
       if (!response.ok) {
-        lastResult = { ok: false, status: response.status }
+        throw new Error(`HTTP ${response.status}`)
+      }
+      return validateCatalogPayload(body)
+    })
+    catalogCheck = {
+      ok: true,
+      schemaVersion: catalog.schemaVersion,
+      serviceVersion: catalog.serviceVersion,
+      methodCount: catalog.methods.length,
+    }
+  } catch (error) {
+    networkFailed = true
+    catalogCheck = {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+
+  // 2. Probe authentication & Pro subscription / allowlist via whoami
+  let authCheck: Record<string, unknown>
+  let subscriptionCheck: Record<string, unknown>
+
+  if (!trustedOrigin) {
+    networkFailed = true
+    authCheck = {
+      ok: false,
+      code: "UNTRUSTED_SERVER_ORIGIN",
+      error: `Refusing to send credentials to untrusted origin ${deps.serverOrigin}`,
+    }
+    subscriptionCheck = {
+      ok: false,
+      code: "UNTRUSTED_SERVER_ORIGIN",
+    }
+  } else {
+    try {
+      const { body, credentialSource } = await performAuthenticatedJsonRequest({
+        serverOrigin: deps.serverOrigin,
+        method: "GET",
+        pathWithQuery: "/api/v1/cli/whoami",
+        allowRetry: true,
+        actionLabel: "GET /api/v1/cli/whoami",
+        store: deps.configStore,
+        env,
+        fetchImpl,
+        now: deps.now,
+        lockOptions: deps.lockOptions,
+      })
+
+      const whoami = isRecord(body) ? body : {}
+      const accessTier = typeof whoami.accessTier === "string" ? whoami.accessTier : "none"
+      const hasAccess = accessTier === "allowlist" || accessTier === "pro_membership"
+
+      authCheck = {
+        ok: true,
+        source: credentialSource,
+        ...(typeof whoami.tokenKind === "string" ? { tokenKind: whoami.tokenKind } : {}),
+        ...(Array.isArray(whoami.scopes) ? { scopes: whoami.scopes } : {}),
+        ...(isRecord(whoami.user) ? { user: whoami.user } : {}),
+      }
+
+      if (hasAccess) {
+        subscriptionCheck = {
+          ok: true,
+          accessTier,
+          subscriptionExpiresAt:
+            typeof whoami.subscriptionExpiresAt === "string" ? whoami.subscriptionExpiresAt : null,
+        }
       } else {
-        await response.json()
-        return { ok: true, status: response.status }
+        authOrSubFailed = true
+        subscriptionCheck = {
+          ok: false,
+          accessTier,
+          code: "SUBSCRIPTION_REQUIRED",
+          hint: `Activate Cuebook Pro at ${deps.serverOrigin}/cli/auth`,
+        }
       }
     } catch (error) {
-      lastResult = { ok: false, error: error instanceof Error ? error.message : String(error) }
+      if (error instanceof CliError && error.exitCode === EXIT_AUTH_OR_SCOPE) {
+        authOrSubFailed = true
+        authCheck = {
+          ok: false,
+          code: error.code,
+          error: error.message,
+          ...(error.hint ? { hint: error.hint } : {}),
+        }
+        subscriptionCheck = {
+          ok: false,
+          code: error.code,
+        }
+      } else {
+        networkFailed = true
+        authCheck = {
+          ok: false,
+          code: error instanceof CliError ? error.code : "NETWORK_ERROR",
+          error: error instanceof Error ? error.message : String(error),
+        }
+        subscriptionCheck = {
+          ok: false,
+          code: "UNKNOWN",
+        }
+      }
     }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)))
   }
-  return lastResult
-}
 
-export async function runDoctor(serverUrl: string, store: ConfigStore) {
-  const origin = new URL(serverUrl).origin
-  const [resourceMetadata, authorizationMetadata, authentication] = await Promise.all([
-    probe(`${origin}/.well-known/oauth-protected-resource`),
-    probe(`${origin}/.well-known/oauth-authorization-server`),
-    authStatus(serverUrl, store, true),
-  ])
+  const allOk = !networkFailed && !authOrSubFailed
+  const exitCode = allOk ? EXIT_OK : networkFailed ? EXIT_ERROR : EXIT_AUTH_OR_SCOPE
+
   return {
-    serverUrl,
-    checks: {
-      resourceMetadata,
-      authorizationMetadata,
-      authentication,
+    exitCode,
+    envelope: {
+      ok: allOk,
+      data: {
+        version: VERSION,
+        nodeVersion: process.versions.node,
+        serverOrigin: deps.serverOrigin,
+        trustedOrigin,
+        checks: {
+          catalog: catalogCheck,
+          auth: authCheck,
+          subscription: subscriptionCheck,
+        },
+      },
     },
-    ok: resourceMetadata.ok && authorizationMetadata.ok && authentication.connected,
   }
 }
