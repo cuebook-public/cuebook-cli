@@ -1,7 +1,7 @@
 {
   "name": "@cuebook/cli",
-  "version": "0.1.1",
-  "description": "Official Cuebook CLI for market intelligence, sourced Cues, and safe paper-trading workflows.",
+  "version": "0.2.0",
+  "description": "Official Cuebook CLI for real-time market intelligence, sourced Cues, filings, smart money, and watch alerts.",
   "type": "module",
   "bin": {
     "cuebook": "./dist/cli.js",
@@ -9,16 +9,17 @@
   },
   "files": [
     "dist",
+    "install.sh",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-single-file.mjs",
     "check": "npm run lint && npm run typecheck && npm run test && npm run build && npm run smoke && npm pack --dry-run",
     "format": "biome check --write .",
     "lint": "biome check .",
-    "smoke": "node dist/cli.js --version",
+    "smoke": "node dist/cli.js --version && node dist/cbk.mjs --version",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
@@ -41,17 +42,13 @@
   },
   "keywords": [
     "cuebook",
-    "mcp",
+    "cli",
     "ai-agent",
     "market-intelligence",
-    "paper-trading"
+    "financial-data"
   ],
   "license": "MIT",
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "commander": "^14.0.2",
-    "open": "^10.2.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@biomejs/biome": "^2.5.2",
     "@types/node": "^20.19.25",
