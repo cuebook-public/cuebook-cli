@@ -171,14 +171,13 @@ Meta Commands:
 Domains:
   market    Real-time quotes, candles, technicals, flow, and market overview
   assets    Ticker search, company profile, and 10-K supply chain graph
-  filings   Company announcements, SEC EDGAR scan, and risk factor diffs
+  filings   Company announcements and regulatory filings
   smart     13F holders, Form 4 insider trades, Congress trades, and person profiles
   kol       Bull/bear stance ratios, recent stance shifts, and KOL track records
   scout     Hot event clusters, Cue feed, external web search, and Polymarket odds
   calendar  Upcoming earnings/corporate events and macro releases
   pack      One-shot workflows: +ticker dossier, +story timeline, +variant check
   me        Personal watchlist and saved Cues
-  watch     Compile natural-language alerts, list watches, create/stop watches (--yes)
 
 Global Options:
   --server <url>              Override Cuebook server origin (default: ${DEFAULT_SERVER_ORIGIN})
