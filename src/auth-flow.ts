@@ -6,6 +6,7 @@ import {
   CLI_SCOPES,
   CLIENT_LABEL,
   type CliScope,
+  filterValidCliScopes,
   isCliScope,
   mergeScopes,
   resolveEnvAccessToken,
@@ -541,6 +542,20 @@ export async function runAuthLogin(
   }
 }
 
+function sanitizeWhoamiPayload(body: unknown): unknown {
+  if (!isRecord(body)) return body
+  const hasScopes = Array.isArray(body.scopes)
+  const hasGrantedScopes = Array.isArray(body.grantedScopes)
+  if (!hasScopes && !hasGrantedScopes) return body
+  return {
+    ...body,
+    ...(hasScopes ? { scopes: filterValidCliScopes(body.scopes as readonly unknown[]) } : {}),
+    ...(hasGrantedScopes
+      ? { grantedScopes: filterValidCliScopes(body.grantedScopes as readonly unknown[]) }
+      : {}),
+  }
+}
+
 export async function runWhoami(deps: AuthFlowDependencies): Promise<Record<string, unknown>> {
   const { body } = await performAuthenticatedJsonRequest({
     serverOrigin: deps.serverOrigin,
@@ -557,7 +572,7 @@ export async function runWhoami(deps: AuthFlowDependencies): Promise<Record<stri
   return {
     ok: true,
     identity: "user",
-    data: body,
+    data: sanitizeWhoamiPayload(body),
   }
 }
 
@@ -628,6 +643,8 @@ export async function runAuthStatus(
     lockOptions: deps.lockOptions,
   })
 
+  const sanitized = sanitizeWhoamiPayload(body)
+
   return {
     ok: true,
     identity: "user",
@@ -635,7 +652,7 @@ export async function runAuthStatus(
       connected: true,
       serverOrigin: deps.serverOrigin,
       source: credentialSource,
-      ...(isRecord(body) ? body : { whoami: body }),
+      ...(isRecord(sanitized) ? sanitized : { whoami: sanitized }),
     },
   }
 }

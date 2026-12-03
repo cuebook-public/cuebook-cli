@@ -8,7 +8,7 @@ import { CLI_SCOPES, resolveServerOrigin } from "../src/constants.js"
 import { jsonResponse, makeSampleCatalog, runCapturedCli, withTempConfigDir } from "./helpers.js"
 
 describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety", () => {
-  it("defines exact 11 ordered CLI_SCOPES and strips legacy /mcp suffix", () => {
+  it("defines exact 9 ordered read-only CLI_SCOPES and strips legacy /mcp suffix", () => {
     expect(CLI_SCOPES).toEqual([
       "market:read",
       "assets:read",
@@ -19,13 +19,116 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       "calendar:read",
       "pack:read",
       "me:read",
-      "watch:read",
-      "watch:write",
     ])
     expect(resolveServerOrigin(undefined, { CUEBOOK_MCP_URL: "https://cuebook.xyz/mcp" })).toBe(
       "https://cuebook.xyz",
     )
     expect(resolveServerOrigin(undefined, {})).toBe("https://cuebook.app")
+  })
+
+  it("requests all 9 read-only scopes for --domain all and silently filters legacy watch scopes from credentials & whoami", async () => {
+    await withTempConfigDir(async (configDir) => {
+      // 1. --domain all requests the exact 9 read-only scopes; removed watch domain/scope fails cleanly
+      let capturedAllScopes: string[] = []
+      const allLogin = await runCapturedCli(
+        ["auth", "login", "--domain", "all", "--no-wait", "--json"],
+        {
+          configDir,
+          fetchImpl: async (_input, init) => {
+            const reqBody = JSON.parse(String(init?.body))
+            capturedAllScopes = reqBody.requestedScopes
+            return jsonResponse({
+              deviceCode: "dc_all_scopes_123",
+              userCode: "ALL9-READ",
+              verificationUrl: "https://cuebook.app/cli/auth",
+              expiresAt: "2026-12-03T10:10:00Z",
+              expiresInSeconds: 600,
+              intervalSeconds: 3,
+              requestedScopes: reqBody.requestedScopes,
+            })
+          },
+        },
+      )
+      expect(allLogin.exitCode).toBe(0)
+      expect(capturedAllScopes).toEqual([...CLI_SCOPES])
+
+      const removedDomain = await runCapturedCli(
+        ["auth", "login", "--domain", "watch", "--no-wait"],
+        {
+          configDir,
+        },
+      )
+      expect(removedDomain.exitCode).toBe(1)
+      expect(JSON.parse(removedDomain.stderr).error.code).toBe("INVALID_DOMAIN")
+
+      // 2. Legacy credentials.json containing watch:read / watch:write loads smoothly without error
+      const credPath = join(configDir, "credentials.json")
+      const nowMs = 1_700_000_000_000
+      await writeFile(
+        credPath,
+        JSON.stringify({
+          version: 2,
+          profiles: {
+            "https://cuebook.app": {
+              tokenKind: "oauth_session",
+              tokenId: "019-legacy",
+              accessToken: "cbk_at_legacy_with_watch_scopes",
+              refreshToken: "cbk_rt_legacy_with_watch_scopes",
+              grantedScopes: ["market:read", "watch:read", "watch:write", "me:read"],
+              accessExpiresAt: new Date(nowMs + 3600_000).toISOString(),
+              refreshExpiresAt: new Date(nowMs + 10 * 86400_000).toISOString(),
+              updatedAt: new Date(nowMs).toISOString(),
+            },
+          },
+        }),
+        "utf8",
+      )
+
+      const store = new ConfigStore(credPath)
+      const loaded = await store.getProfile("https://cuebook.app")
+      expect(loaded?.grantedScopes).toEqual(["market:read", "me:read"])
+
+      // 3. whoami / auth status / doctor silently filter legacy watch scopes from server response
+      const legacyWhoamiPayload = {
+        user: { id: "u-legacy", email: "legacy@cuebook.app", handle: "legacy" },
+        tokenKind: "oauth_session",
+        scopes: ["market:read", "watch:read", "watch:write", "me:read"],
+        accessTier: "pro_membership",
+        subscriptionExpiresAt: null,
+      }
+
+      const whoamiRes = await runCapturedCli(["whoami", "--json"], {
+        configDir,
+        now: () => nowMs,
+        fetchImpl: async () => jsonResponse(legacyWhoamiPayload),
+      })
+      expect(whoamiRes.exitCode).toBe(0)
+      expect(JSON.parse(whoamiRes.stdout).data.scopes).toEqual(["market:read", "me:read"])
+
+      const statusRes = await runCapturedCli(["auth", "status", "--json"], {
+        configDir,
+        now: () => nowMs,
+        fetchImpl: async () => jsonResponse(legacyWhoamiPayload),
+      })
+      expect(statusRes.exitCode).toBe(0)
+      expect(JSON.parse(statusRes.stdout).data.scopes).toEqual(["market:read", "me:read"])
+
+      const doctorRes = await runCapturedCli(["doctor", "--json"], {
+        configDir,
+        now: () => nowMs,
+        fetchImpl: async (input) => {
+          if (String(input).endsWith("/api/v1/cli/catalog")) {
+            return jsonResponse(makeSampleCatalog())
+          }
+          return jsonResponse(legacyWhoamiPayload)
+        },
+      })
+      expect(doctorRes.exitCode).toBe(0)
+      expect(JSON.parse(doctorRes.stdout).data.checks.auth.scopes).toEqual([
+        "market:read",
+        "me:read",
+      ])
+    })
   })
 
   it("smoothly upgrades legacy v1 credentials.json as empty v2 config without throwing", async () => {
@@ -249,7 +352,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       )
 
       let writeNetworkCalls = 0
-      const unconfirmed = await runCapturedCli(["watch", "stop", "todo-001"], {
+      const unconfirmed = await runCapturedCli(["mock", "mutate", "item-001"], {
         configDir,
         now: () => nowMs + 1_000,
         env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
@@ -270,14 +373,14 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
           hint: "add --yes to confirm",
           risk: {
             level: "high-risk-write",
-            action: "watch.item.stop",
+            action: "mock.action.mutate",
           },
         },
       })
 
       // Confirmed write encountering transient ECONNRESET MUST NOT retry (strictly 1 attempt!)
       let confirmedWriteAttempts = 0
-      const failedWrite = await runCapturedCli(["watch", "stop", "todo-001", "--yes"], {
+      const failedWrite = await runCapturedCli(["mock", "mutate", "item-001", "--yes"], {
         configDir,
         now: () => nowMs + 1_000,
         env: { CUEBOOK_ACCESS_TOKEN: "cbk_pat_secret_1234567890" },
@@ -350,7 +453,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
                 code: "FORBIDDEN",
                 reason: "INSUFFICIENT_SCOPE",
                 message: "Missing required scope",
-                missingScopes: ["watch:write"],
+                missingScopes: ["filings:read"],
               },
             },
             403,
@@ -358,7 +461,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       })
       expect(scopeErr.exitCode).toBe(2)
       const parsedScopeErr = JSON.parse(scopeErr.stderr)
-      expect(parsedScopeErr.error.missingScopes).toEqual(["watch:write"])
+      expect(parsedScopeErr.error.missingScopes).toEqual(["filings:read"])
       expect(parsedScopeErr.error.hint).toContain("CUEBOOK_ACCESS_TOKEN")
       expect(parsedScopeErr.error.hint).toContain("/cli/auth")
 

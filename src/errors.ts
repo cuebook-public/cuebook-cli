@@ -156,7 +156,7 @@ export function mapApiErrorResponse(
       exitCode: EXIT_ERROR,
       type: "grace_window_read_only",
       code: "GRACE_WINDOW_READ_ONLY",
-      hint: "Session token just rotated concurrently; verify current state (e.g. cbk watch list) and retry if needed.",
+      hint: "Session token just rotated concurrently; verify current state and retry if needed.",
       traceId,
       retryAfterSeconds,
     })

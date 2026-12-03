@@ -19,8 +19,6 @@ export const CLI_SCOPES = [
   "calendar:read",
   "pack:read",
   "me:read",
-  "watch:read",
-  "watch:write",
 ] as const
 
 export type CliScope = (typeof CLI_SCOPES)[number]
@@ -37,11 +35,14 @@ export const DOMAIN_SCOPES_MAP: Record<string, readonly CliScope[]> = {
   calendar: ["calendar:read"],
   pack: ["pack:read"],
   me: ["me:read"],
-  watch: ["watch:read", "watch:write"],
 }
 
 export function isCliScope(value: string): value is CliScope {
   return CLI_SCOPE_SET.has(value)
+}
+
+export function filterValidCliScopes(values: readonly unknown[]): CliScope[] {
+  return values.filter((value): value is CliScope => typeof value === "string" && isCliScope(value))
 }
 
 export function mergeScopes(first: readonly string[], second: readonly string[] = []): CliScope[] {
