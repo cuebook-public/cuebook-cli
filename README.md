@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://cuebook.app">
     <img
-      src="https://raw.githubusercontent.com/cuebook-public/cuebook-cli/main/assets/cuebook-cli-logo.png"
+      src="https://cuebook.app/marketing/og-card.jpg"
       width="200"
       alt="Cuebook CLI"
     />
