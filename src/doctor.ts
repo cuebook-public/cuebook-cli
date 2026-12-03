@@ -1,6 +1,6 @@
 import { type FetchLike, validateCatalogPayload } from "./catalog.js"
 import type { ConfigStore } from "./config-store.js"
-import { CLIENT_LABEL, isTrustedAuthOrigin, VERSION } from "./constants.js"
+import { CLIENT_LABEL, filterValidCliScopes, isTrustedAuthOrigin, VERSION } from "./constants.js"
 import { CliError, EXIT_AUTH_OR_SCOPE, EXIT_ERROR, EXIT_OK } from "./errors.js"
 import { parseJsonBodySafe, performAuthenticatedJsonRequest } from "./http-client.js"
 import type { RefreshLockOptions } from "./refresh-lock.js"
@@ -103,7 +103,7 @@ export async function executeDoctor(deps: DoctorDependencies): Promise<DoctorExe
         ok: true,
         source: credentialSource,
         ...(typeof whoami.tokenKind === "string" ? { tokenKind: whoami.tokenKind } : {}),
-        ...(Array.isArray(whoami.scopes) ? { scopes: whoami.scopes } : {}),
+        ...(Array.isArray(whoami.scopes) ? { scopes: filterValidCliScopes(whoami.scopes) } : {}),
         ...(isRecord(whoami.user) ? { user: whoami.user } : {}),
       }
 

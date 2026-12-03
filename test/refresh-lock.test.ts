@@ -161,7 +161,7 @@ describe("Lock-guarded single-flight refresh, deadlock recovery & 409 concurrenc
         tokenKind: "oauth_session",
         accessToken: "cbk_at_server_expired_early",
         refreshToken: "cbk_rt_valid_for_passive_1",
-        grantedScopes: ["market:read", "watch:write"],
+        grantedScopes: ["market:read", "me:read"],
         accessExpiresAt: new Date(nowMs + 30 * 60_000).toISOString(),
         refreshExpiresAt: new Date(nowMs + 30 * 86400_000).toISOString(),
       })
@@ -180,7 +180,7 @@ describe("Lock-guarded single-flight refresh, deadlock recovery & 409 concurrenc
               tokenKind: "oauth_session",
               accessToken: "cbk_at_fresh_after_401",
               refreshToken: "cbk_rt_fresh_after_401",
-              grantedScopes: ["market:read", "watch:write"],
+              grantedScopes: ["market:read", "me:read"],
               accessExpiresInSeconds: 7200,
               refreshExpiresAt: new Date(nowMs + 30 * 86400_000).toISOString(),
             })
@@ -247,14 +247,14 @@ describe("Lock-guarded single-flight refresh, deadlock recovery & 409 concurrenc
         tokenKind: "oauth_session",
         accessToken: "cbk_at_in_grace_window",
         refreshToken: "cbk_rt_ready_to_heal",
-        grantedScopes: ["watch:write"],
+        grantedScopes: ["me:read"],
         accessExpiresAt: new Date(nowMs + 30 * 60_000).toISOString(),
         refreshExpiresAt: new Date(nowMs + 30 * 86400_000).toISOString(),
       })
 
       let writeInvokeCalls = 0
       let healRefreshCalls = 0
-      const writeGraceErr = await runCapturedCli(["watch", "stop", "todo-999", "--yes"], {
+      const writeGraceErr = await runCapturedCli(["mock", "mutate", "item-999", "--yes"], {
         configDir,
         now: () => nowMs,
         fetchImpl: async (input) => {
@@ -266,7 +266,7 @@ describe("Lock-guarded single-flight refresh, deadlock recovery & 409 concurrenc
               tokenKind: "oauth_session",
               accessToken: "cbk_at_healed_for_next_command",
               refreshToken: "cbk_rt_healed_for_next_command",
-              grantedScopes: ["watch:write"],
+              grantedScopes: ["me:read"],
               accessExpiresInSeconds: 7200,
               refreshExpiresAt: new Date(nowMs + 30 * 86400_000).toISOString(),
             })

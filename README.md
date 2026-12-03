@@ -12,7 +12,7 @@
 
 <p align="center">
   The official zero-dependency command-line interface for Cuebook. Bring sourced Cues,
-  live market quotes, SEC filings, smart-money flows, KOL stances, and watch alerts
+  live market quotes, filings, smart-money flows, KOL stances, and event calendars
   into Codex, Claude Code, OpenClaw, scripts, or any terminal.
 </p>
 
@@ -78,34 +78,33 @@ cbk whoami
 cbk tools list --format table
 cbk market quote NVDA BTC 0700 --json
 cbk pack +ticker NVDA --json
-cbk filings scan NVDA --kw "export controls" --forms 10-K,10-Q
+cbk calendar upcoming --tickers NVDA TSM 0700 --days 14 --json
 ```
 
 ## Domains & Scopes
 
-Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` and enforces 11 fine-grained scopes:
+Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` and enforces 9 fine-grained read-only scopes:
 
 | Domain | Scope(s) | Capabilities |
 | --- | --- | --- |
 | `market` | `market:read` | Real-time quotes, historical candles, technicals, flow, market overview |
 | `assets` | `assets:read` | Asset search, company/crypto profile, 10-K supply chain graph |
-| `filings` | `filings:read` | Corporate announcements, SEC EDGAR text scan, risk factor diffs |
+| `filings` | `filings:read` | Corporate announcements and regulatory filings |
 | `smart` | `smart:read` | 13F institutional holders, Form 4 insider trades, Congress trades, person profiles |
 | `kol` | `kol:read` | Bull/bear stance ratios, recent stance reversals, channel track records |
 | `scout` | `scout:read` | Hot event clusters, Cue feed, external web search, Polymarket odds |
 | `calendar` | `calendar:read` | Upcoming earnings/corporate events, macro economic releases |
 | `pack` | `pack:read` | One-shot research packs (`+ticker`, `+story`, `+variant`) |
 | `me` | `me:read` | Personal watchlist and saved Cues |
-| `watch` | `watch:read`, `watch:write` | Compile natural-language watch rules, list/create/stop watch alerts |
 
-Request least-privilege scopes at login with `--domain market,filings` or `--scope market:read,watch:read`.
+Request least-privilege scopes at login with `--domain market,filings` or `--scope market:read,smart:read`.
 
 ## Safety & Exit Codes
 
 Cuebook CLI fails closed on state-modifying operations:
 
 1. Read operations (`risk === "read"`) run normally and retry transient network failures.
-2. State-modifying commands (`watch create`, `watch stop`, non-`GET` `cbk api`) require `--yes` (or `--confirm`) and **never** retry automatically (`attempts = 1`).
+2. State-modifying commands (any catalog method with `risk !== "read"` or non-`GET` `cbk api`) require `--yes` (or `--confirm`) and **never** retry automatically (`attempts = 1`).
 3. `Authorization` headers are restricted to `https://cuebook.app`, `https://cuebook.xyz`, and local loopback servers unless `CUEBOOK_ALLOW_CUSTOM_SERVER=1` is explicitly set.
 
 | Exit code | Meaning |
