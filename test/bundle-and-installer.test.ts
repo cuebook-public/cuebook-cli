@@ -3,12 +3,41 @@ import { copyFile, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:f
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { gzipSync } from "node:zlib"
 import { beforeAll, describe, expect, it } from "vitest"
 import { VERSION } from "../src/constants.js"
 import { ensureBundleBuilt, withTempConfigDir } from "./helpers.js"
 
 const execFileAsync = promisify(execFile)
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+
+function buildSingleEntryTarGz(entryName: string, content: string): Buffer {
+  const payload = Buffer.from(content, "utf8")
+  const header = Buffer.alloc(512, 0)
+  header.write(entryName, 0, 100, "utf8")
+  header.write("0000644\0", 100, 8, "ascii")
+  header.write("0000000\0", 108, 8, "ascii")
+  header.write("0000000\0", 116, 8, "ascii")
+  header.write(`${payload.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii")
+  header.write("00000000000\0", 136, 12, "ascii")
+  header.fill(0x20, 148, 156)
+  header.write("0", 156, 1, "ascii")
+  header.write("ustar\0", 257, 6, "ascii")
+  header.write("00", 263, 2, "ascii")
+
+  let checksum = 0
+  for (const byte of header) {
+    checksum += byte
+  }
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii")
+
+  const dataBlocks = Math.max(1, Math.ceil(payload.length / 512)) * 512
+  const data = Buffer.alloc(dataBlocks, 0)
+  payload.copy(data)
+  const eof = Buffer.alloc(1024, 0)
+
+  return gzipSync(Buffer.concat([header, data, eof]))
+}
 
 beforeAll(async () => {
   await ensureBundleBuilt()
@@ -219,12 +248,8 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
       await expect(lstat(join(homeNoSkills, ".agents", "skills"))).rejects.toThrow()
 
       // 3. Path traversal tarball is rejected with warning, without blocking cbk install (exit 0)
-      const evilSrc = join(sandbox, "evil-src")
-      const evilNested = join(evilSrc, "sub")
-      await mkdir(evilNested, { recursive: true })
-      await writeFile(join(evilSrc, "escape.txt"), "evil", "utf8")
       const evilTarball = join(sandbox, "evil.tar.gz")
-      await execFileAsync("tar", ["-czf", evilTarball, "-C", evilNested, "../escape.txt"])
+      await writeFile(evilTarball, buildSingleEntryTarGz("../escape.txt", "evil"))
 
       const homeEvil = join(sandbox, "home-evil")
       await mkdir(homeEvil, { recursive: true })
