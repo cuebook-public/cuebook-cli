@@ -49,7 +49,7 @@ SHA256_SOURCE="${CUEBOOK_SHA256_PATH:-}"
 EXPECTED_SHA256="${CUEBOOK_EXPECTED_SHA256:-}"
 SKILLS_TARBALL_URL="${CUEBOOK_SKILLS_TARBALL_URL:-https://github.com/cuebook-public/cuebook-skills/archive/refs/heads/main.tar.gz}"
 SKILLS_TARBALL_PATH="${CUEBOOK_SKILLS_TARBALL_PATH:-}"
-OFFICIAL_SKILLS="query-cuebook variant-hunter chain-dispersion morning-desk-brief"
+OFFICIAL_SKILLS="query-cuebook variant-hunter chain-dispersion morning-desk-brief portfolio-watch"
 
 err() {
   printf 'cbk-install error: %s\n' "$*" >&2
@@ -468,7 +468,7 @@ if [ "$SKIP_SKILLS" -eq 0 ]; then
   else
     SKILLS_STATUS="failed"
     warn "Cuebook CLI installed successfully, but official Skills could not be installed."
-    printf 'Manual Skills install:\n  git clone https://github.com/cuebook-public/cuebook-skills.git && mkdir -p "%s" && cp -R cuebook-skills/skills/query-cuebook cuebook-skills/skills/variant-hunter cuebook-skills/skills/chain-dispersion cuebook-skills/skills/morning-desk-brief "%s/"\n' "$AGENTS_SKILLS_DIR" "$AGENTS_SKILLS_DIR" >&2
+    printf 'Manual Skills install:\n  git clone https://github.com/cuebook-public/cuebook-skills.git && mkdir -p "%s" && cp -R cuebook-skills/skills/query-cuebook cuebook-skills/skills/variant-hunter cuebook-skills/skills/chain-dispersion cuebook-skills/skills/morning-desk-brief cuebook-skills/skills/portfolio-watch "%s/"\n' "$AGENTS_SKILLS_DIR" "$AGENTS_SKILLS_DIR" >&2
   fi
 fi
 

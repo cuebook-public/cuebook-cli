@@ -4,6 +4,10 @@ All notable changes to Cuebook CLI will be documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh` and `install.ps1` install `portfolio-watch` as the fifth official Cuebook Skill, alongside `query-cuebook`, `variant-hunter`, `chain-dispersion`, and `morning-desk-brief`.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

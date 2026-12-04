@@ -164,7 +164,7 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     })
   })
 
-  it("installs 4 official Cuebook Skills via install.sh, preserves user skills, syncs ~/.claude, supports --no-skills, and degrades safely on bad archives", async () => {
+  it("installs 5 official Cuebook Skills via install.sh, preserves user skills, syncs ~/.claude, supports --no-skills, and degrades safely on bad archives", async () => {
     await withTempConfigDir(async (sandbox) => {
       const installScript = join(repoRoot, "install.sh")
       const realBundle = join(repoRoot, "dist", "cbk.mjs")
@@ -174,6 +174,7 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
         "variant-hunter",
         "chain-dispersion",
         "morning-desk-brief",
+        "portfolio-watch",
       ]
 
       // Build a valid mock cuebook-skills tarball matching cuebook-public/cuebook-skills main layout
@@ -348,7 +349,7 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     expect(ps1Source).not.toMatch(/^\s*exit\s+[01]\s*$/m)
     expect(ps1Source).toContain('throw "cbk-install error: $Message"')
 
-    // Official 4 skills + .zip suffix for PS 5.1 Expand-Archive + zip traversal safety + physical path dedupe + skip flag
+    // Official 5 skills + .zip suffix for PS 5.1 Expand-Archive + zip traversal safety + physical path dedupe + skip flag
     expect(ps1Source).toContain("CUEBOOK_SKIP_SKILLS")
     expect(ps1Source).toContain(".cbk-skills.tmp.$PID_STR.zip")
     expect(ps1Source).toContain("Expand-Archive")
@@ -358,6 +359,8 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     expect(ps1Source).toContain("variant-hunter")
     expect(ps1Source).toContain("chain-dispersion")
     expect(ps1Source).toContain("morning-desk-brief")
+    expect(ps1Source).toContain("portfolio-watch")
+    expect(ps1Source).toContain("Copy the 5 directories")
     expect(ps1Source).toContain("cuebook-skills/archive/refs/heads/main.zip")
   })
 })

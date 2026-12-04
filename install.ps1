@@ -64,7 +64,7 @@ $SKILLS_ZIP_URL = if ($env:CUEBOOK_SKILLS_ZIP_URL) {
     "https://github.com/cuebook-public/cuebook-skills/archive/refs/heads/main.zip"
 }
 $SKILLS_ZIP_PATH = $env:CUEBOOK_SKILLS_ZIP_PATH
-$OFFICIAL_SKILLS = @("query-cuebook", "variant-hunter", "chain-dispersion", "morning-desk-brief")
+$OFFICIAL_SKILLS = @("query-cuebook", "variant-hunter", "chain-dispersion", "morning-desk-brief", "portfolio-watch")
 
 function Fail-Install {
     param([string]$Message)
@@ -471,7 +471,7 @@ try {
             Warn-Install "Cuebook CLI installed successfully, but official Skills could not be installed: $($_.Exception.Message)"
             Write-Host "Manual Skills install:"
             Write-Host "  git clone https://github.com/cuebook-public/cuebook-skills.git"
-            Write-Host "  Copy the 4 directories under cuebook-skills\skills\ into $AGENTS_SKILLS_DIR"
+            Write-Host "  Copy the 5 directories under cuebook-skills\skills\ into $AGENTS_SKILLS_DIR"
         }
     }
 
