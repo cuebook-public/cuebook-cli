@@ -207,6 +207,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
         data: {
           userCode: "WXYZ-6789",
           verificationUrl: "https://cuebook.xyz/cli/auth",
+          verificationUrlComplete: "https://cuebook.xyz/cli/auth?code=WXYZ-6789",
           expiresInSeconds: 600,
           intervalSeconds: 3,
           requestedScopes: ["market:read", "filings:read"],
@@ -631,6 +632,93 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       })
       expect(offlineStatus.exitCode).toBe(0)
       expect(JSON.parse(offlineStatus.stdout).data.source).toBe("env")
+    })
+  })
+
+  it("prefers server verificationUrlComplete, constructs fallback with existing query params, and uses complete URL for stderr & browser", async () => {
+    await withTempConfigDir(async (configDir) => {
+      // 1. Server returns verificationUrlComplete -> use server value verbatim in --no-wait --json and pending-auth.json
+      const serverCompleteRes = await runCapturedCli(["auth", "login", "--no-wait", "--json"], {
+        configDir,
+        fetchImpl: async () =>
+          jsonResponse({
+            deviceCode: "dc_server_complete_1",
+            userCode: "SERV-1234",
+            verificationUrl: "https://cuebook.app/cli/auth",
+            verificationUrlComplete: "https://cuebook.app/cli/auth?code=SERV-1234&src=server",
+            expiresInSeconds: 600,
+            intervalSeconds: 3,
+            requestedScopes: ["market:read"],
+          }),
+      })
+      expect(serverCompleteRes.exitCode).toBe(0)
+      const serverJson = JSON.parse(serverCompleteRes.stdout)
+      expect(serverJson.data.verificationUrl).toBe("https://cuebook.app/cli/auth")
+      expect(serverJson.data.verificationUrlComplete).toBe(
+        "https://cuebook.app/cli/auth?code=SERV-1234&src=server",
+      )
+      const pendingStore = new PendingAuthStore(join(configDir, "pending-auth.json"))
+      const pendingEntry = await pendingStore.getPending("https://cuebook.app")
+      expect(pendingEntry?.verificationUrl).toBe("https://cuebook.app/cli/auth")
+      expect(pendingEntry?.verificationUrlComplete).toBe(
+        "https://cuebook.app/cli/auth?code=SERV-1234&src=server",
+      )
+
+      // 2. Legacy server omits verificationUrlComplete & verificationUrl already has query params
+      const existingQueryRes = await runCapturedCli(["auth", "login", "--no-wait", "--json"], {
+        configDir,
+        fetchImpl: async () =>
+          jsonResponse({
+            deviceCode: "dc_legacy_query_2",
+            userCode: "QURY-5678",
+            verificationUrl: "https://cuebook.app/cli/auth?utm=cli",
+            expiresInSeconds: 600,
+            intervalSeconds: 3,
+            requestedScopes: ["market:read"],
+          }),
+      })
+      expect(existingQueryRes.exitCode).toBe(0)
+      const existingQueryJson = JSON.parse(existingQueryRes.stdout)
+      expect(existingQueryJson.data.verificationUrl).toBe("https://cuebook.app/cli/auth?utm=cli")
+      expect(existingQueryJson.data.verificationUrlComplete).toBe(
+        "https://cuebook.app/cli/auth?utm=cli&code=QURY-5678",
+      )
+
+      // 3. Interactive mode prints complete URL + fallback userCode on stderr and opens complete URL in browser
+      let openedUrl: string | null = null
+      const interactiveRes = await runCapturedCli(["auth", "login", "--json"], {
+        configDir,
+        openBrowser: async (url) => {
+          openedUrl = url
+          return true
+        },
+        fetchImpl: async (input) => {
+          const url = String(input)
+          if (url.endsWith("/api/v1/cli/device/start")) {
+            return jsonResponse({
+              deviceCode: "dc_interactive_3",
+              userCode: "INTC-9999",
+              verificationUrl: "https://cuebook.app/cli/auth",
+              expiresInSeconds: 600,
+              intervalSeconds: 1,
+              requestedScopes: ["market:read"],
+            })
+          }
+          return jsonResponse({
+            status: "approved",
+            tokenKind: "oauth_session",
+            accessToken: "cbk_at_interactive_complete_url_1234",
+            refreshToken: "cbk_rt_interactive_complete_url_5678",
+            grantedScopes: ["market:read"],
+            accessExpiresInSeconds: 3600,
+            refreshExpiresAt: "2026-12-31T00:00:00Z",
+          })
+        },
+      })
+      expect(interactiveRes.exitCode).toBe(0)
+      expect(openedUrl).toBe("https://cuebook.app/cli/auth?code=INTC-9999")
+      expect(interactiveRes.stderr).toContain("https://cuebook.app/cli/auth?code=INTC-9999")
+      expect(interactiveRes.stderr).toContain("INTC-9999")
     })
   })
 })
