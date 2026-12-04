@@ -1,19 +1,63 @@
 #!/bin/sh
-# Cuebook CLI (cbk) zero-sudo POSIX installer
+# Cuebook CLI (cbk) + Official Skills zero-sudo POSIX installer
 set -eu
+
+SKIP_SKILLS=0
+case "${CUEBOOK_SKIP_SKILLS:-}" in
+  1 | true | TRUE | yes | YES) SKIP_SKILLS=1 ;;
+esac
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-skills)
+      SKIP_SKILLS=1
+      ;;
+    -h | --help)
+      cat <<'USAGE'
+Usage: install.sh [--no-skills]
+
+Options:
+  --no-skills   Install Cuebook CLI (cbk) only and skip official Cuebook Skills.
+  -h, --help    Show this help message.
+
+Environment variables:
+  CUEBOOK_SKIP_SKILLS=1        Same as --no-skills.
+  CUEBOOK_INSTALL_DIR          Target directory for cbk/cuebook binaries (default: ~/.local/bin).
+  CUEBOOK_SHARE_DIR            Target directory for cbk.mjs bundle (default: ~/.local/share/cuebook).
+  CUEBOOK_SKILLS_DIR           Target directory for official skills (default: ~/.agents/skills).
+USAGE
+      exit 0
+      ;;
+    *)
+      printf 'cbk-install error: Unknown option: %s (use --help for usage)\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
 
 BIN_DIR="${CUEBOOK_INSTALL_DIR:-${HOME}/.local/bin}"
 SHARE_DIR="${CUEBOOK_SHARE_DIR:-${HOME}/.local/share/cuebook}"
+AGENTS_SKILLS_DIR="${CUEBOOK_SKILLS_DIR:-${HOME}/.agents/skills}"
+CLAUDE_DIR="${HOME}/.claude"
+CLAUDE_SKILLS_DIR="${CLAUDE_DIR}/skills"
 CUEBOOK_INSTALL_ORIGIN="${CUEBOOK_INSTALL_ORIGIN:-${CUEBOOK_SERVER_URL:-${CBK_BASE_URL:-}}}"
 RAW_ORIGIN="${CUEBOOK_INSTALL_ORIGIN:-${CUEBOOK_SERVER_URL:-https://cuebook.app}}"
 INSTALL_ORIGIN=$(printf '%s' "$RAW_ORIGIN" | sed 's#/*$##; s#/mcp$##')
 BUNDLE_SOURCE="${CUEBOOK_BUNDLE_PATH:-}"
 SHA256_SOURCE="${CUEBOOK_SHA256_PATH:-}"
 EXPECTED_SHA256="${CUEBOOK_EXPECTED_SHA256:-}"
+SKILLS_TARBALL_URL="${CUEBOOK_SKILLS_TARBALL_URL:-https://github.com/cuebook-public/cuebook-skills/archive/refs/heads/main.tar.gz}"
+SKILLS_TARBALL_PATH="${CUEBOOK_SKILLS_TARBALL_PATH:-}"
+OFFICIAL_SKILLS="query-cuebook variant-hunter chain-dispersion morning-desk-brief"
 
 err() {
   printf 'cbk-install error: %s\n' "$*" >&2
   exit 1
+}
+
+warn() {
+  printf 'cbk-install warning: %s\n' "$*" >&2
 }
 
 node_major_version() {
@@ -102,8 +146,11 @@ mkdir -p "$SHARE_DIR" "$BIN_DIR"
 TMP_BUNDLE="${SHARE_DIR}/.cbk.mjs.tmp.$$"
 TMP_SHA="${SHARE_DIR}/.cbk.sha256.tmp.$$"
 TMP_WRAPPER="${BIN_DIR}/.cbk.wrapper.tmp.$$"
+TMP_SKILLS_TAR="${SHARE_DIR}/.cbk-skills.tar.gz.tmp.$$"
+TMP_SKILLS_DIR="${SHARE_DIR}/.cbk-skills.extract.tmp.$$"
 cleanup() {
-  rm -f "$TMP_BUNDLE" "$TMP_SHA" "$TMP_WRAPPER"
+  rm -f "$TMP_BUNDLE" "$TMP_SHA" "$TMP_WRAPPER" "$TMP_SKILLS_TAR"
+  rm -rf "$TMP_SKILLS_DIR"
 }
 trap cleanup EXIT INT TERM
 
@@ -236,10 +283,210 @@ mv -f "$TMP_WRAPPER" "$TARGET_BIN"
 ln -sf cbk "${BIN_DIR}/cuebook"
 
 INSTALLED_VERSION=$("$TARGET_BIN" --version)
+
+verify_tarball_safe() {
+  tar_file="$1"
+  entries=$(tar -tzf "$tar_file" 2>/dev/null) || return 1
+  [ -n "$entries" ] || return 1
+  printf '%s\n' "$entries" | while IFS= read -r entry; do
+    case "$entry" in
+      /* | .. | ../* | */.. | */../*)
+        return 1
+        ;;
+    esac
+  done || return 1
+
+  # Reject symlinks and hardlinks inside the skills tarball to prevent link traversal.
+  listing=$(tar -tvzf "$tar_file" 2>/dev/null) || return 1
+  printf '%s\n' "$listing" | while IFS= read -r line; do
+    case "$line" in
+      l* | h*)
+        return 1
+        ;;
+    esac
+  done || return 1
+
+  return 0
+}
+
+atomic_replace_skill_dir() {
+  src_dir="$1"
+  dest_parent="$2"
+  skill_name="$3"
+  dest_dir="${dest_parent}/${skill_name}"
+  stage_dir="${dest_parent}/.${skill_name}.tmp.$$"
+  backup_dir="${dest_parent}/.${skill_name}.old.$$"
+
+  rm -rf "$stage_dir" "$backup_dir"
+  cp -R "$src_dir" "$stage_dir" || {
+    rm -rf "$stage_dir"
+    return 1
+  }
+
+  if [ -e "$dest_dir" ] || [ -L "$dest_dir" ]; then
+    mv "$dest_dir" "$backup_dir" || {
+      rm -rf "$stage_dir"
+      return 1
+    }
+  fi
+
+  if mv "$stage_dir" "$dest_dir"; then
+    rm -rf "$backup_dir"
+    return 0
+  fi
+
+  # Roll back previous skill directory if moving the staged directory fails.
+  rm -rf "$stage_dir"
+  if [ -e "$backup_dir" ] || [ -L "$backup_dir" ]; then
+    mv "$backup_dir" "$dest_dir" 2>/dev/null || true
+  fi
+  return 1
+}
+
+SKILLS_STATUS="skipped"
+INSTALLED_SKILLS=""
+CLAUDE_SYNCED=0
+
+install_official_skills() {
+  if ! command -v tar >/dev/null 2>&1; then
+    warn "tar is not available; skipping official Cuebook Skills installation."
+    return 1
+  fi
+
+  if [ -n "$SKILLS_TARBALL_PATH" ]; then
+    if [ ! -f "$SKILLS_TARBALL_PATH" ]; then
+      warn "Skills tarball not found: ${SKILLS_TARBALL_PATH}"
+      return 1
+    fi
+    cp "$SKILLS_TARBALL_PATH" "$TMP_SKILLS_TAR" || {
+      warn "Failed to copy skills tarball from ${SKILLS_TARBALL_PATH}"
+      return 1
+    }
+  else
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 15 --max-time 60 "$SKILLS_TARBALL_URL" -o "$TMP_SKILLS_TAR" || {
+        warn "Failed to download Cuebook Skills from ${SKILLS_TARBALL_URL}"
+        return 1
+      }
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 30 -O "$TMP_SKILLS_TAR" "$SKILLS_TARBALL_URL" || {
+        warn "Failed to download Cuebook Skills from ${SKILLS_TARBALL_URL}"
+        return 1
+      }
+    else
+      warn "Neither curl nor wget is available to download Cuebook Skills."
+      return 1
+    fi
+  fi
+
+  if [ ! -s "$TMP_SKILLS_TAR" ]; then
+    warn "Downloaded Cuebook Skills archive is empty."
+    return 1
+  fi
+
+  if ! verify_tarball_safe "$TMP_SKILLS_TAR"; then
+    warn "Rejected Cuebook Skills archive due to unsafe path traversal or link entries."
+    return 1
+  fi
+
+  rm -rf "$TMP_SKILLS_DIR"
+  mkdir -p "$TMP_SKILLS_DIR" || return 1
+  tar -xzf "$TMP_SKILLS_TAR" -C "$TMP_SKILLS_DIR" || {
+    warn "Failed to extract Cuebook Skills archive."
+    return 1
+  }
+
+  skills_src_root=""
+  if [ -f "${TMP_SKILLS_DIR}/skills/query-cuebook/SKILL.md" ]; then
+    skills_src_root="${TMP_SKILLS_DIR}/skills"
+  else
+    for top_dir in "${TMP_SKILLS_DIR}"/*; do
+      if [ -d "$top_dir" ] && [ -f "${top_dir}/skills/query-cuebook/SKILL.md" ]; then
+        skills_src_root="${top_dir}/skills"
+        break
+      fi
+    done
+  fi
+
+  if [ -z "$skills_src_root" ]; then
+    warn "Could not locate official skills directory inside Cuebook Skills archive."
+    return 1
+  fi
+
+  for skill in $OFFICIAL_SKILLS; do
+    if [ ! -f "${skills_src_root}/${skill}/SKILL.md" ]; then
+      warn "Expected skill '${skill}' is missing from archive."
+      return 1
+    fi
+  done
+
+  mkdir -p "$AGENTS_SKILLS_DIR" || {
+    warn "Failed to create skills directory: ${AGENTS_SKILLS_DIR}"
+    return 1
+  }
+
+  for skill in $OFFICIAL_SKILLS; do
+    if ! atomic_replace_skill_dir "${skills_src_root}/${skill}" "$AGENTS_SKILLS_DIR" "$skill"; then
+      warn "Failed to install skill '${skill}' into ${AGENTS_SKILLS_DIR}."
+      return 1
+    fi
+  done
+
+  if [ -d "$CLAUDE_SKILLS_DIR" ] || [ -d "$CLAUDE_DIR" ]; then
+    if mkdir -p "$CLAUDE_SKILLS_DIR" 2>/dev/null; then
+      agents_real=$(cd "$AGENTS_SKILLS_DIR" 2>/dev/null && pwd -P || true)
+      claude_real=$(cd "$CLAUDE_SKILLS_DIR" 2>/dev/null && pwd -P || true)
+      if [ -n "$agents_real" ] && [ "$agents_real" = "$claude_real" ]; then
+        CLAUDE_SYNCED=0
+      else
+        claude_ok=1
+        for skill in $OFFICIAL_SKILLS; do
+          if [ "$claude_ok" -eq 1 ]; then
+            target_link="${CLAUDE_SKILLS_DIR}/${skill}"
+            rm -rf "$target_link" 2>/dev/null || claude_ok=0
+            if [ "$claude_ok" -eq 1 ]; then
+              ln -s "${AGENTS_SKILLS_DIR}/${skill}" "$target_link" 2>/dev/null || claude_ok=0
+            fi
+          fi
+        done
+        if [ "$claude_ok" -eq 1 ]; then
+          CLAUDE_SYNCED=1
+        else
+          warn "Could not fully sync official skills into ${CLAUDE_SKILLS_DIR}."
+        fi
+      fi
+    fi
+  fi
+
+  INSTALLED_SKILLS="$OFFICIAL_SKILLS"
+  return 0
+}
+
+if [ "$SKIP_SKILLS" -eq 0 ]; then
+  if install_official_skills; then
+    SKILLS_STATUS="installed"
+  else
+    SKILLS_STATUS="failed"
+    warn "Cuebook CLI installed successfully, but official Skills could not be installed."
+    printf 'Manual Skills install:\n  git clone https://github.com/cuebook-public/cuebook-skills.git && mkdir -p "%s" && cp -R cuebook-skills/skills/query-cuebook cuebook-skills/skills/variant-hunter cuebook-skills/skills/chain-dispersion cuebook-skills/skills/morning-desk-brief "%s/"\n' "$AGENTS_SKILLS_DIR" "$AGENTS_SKILLS_DIR" >&2
+  fi
+fi
+
 printf 'Installed Cuebook CLI v%s to %s (alias: %s/cuebook)\n' "$INSTALLED_VERSION" "$TARGET_BIN" "$BIN_DIR"
+if [ "$SKILLS_STATUS" = "installed" ]; then
+  printf 'Installed official Cuebook Skills (%s) to %s\n' "$INSTALLED_SKILLS" "$AGENTS_SKILLS_DIR"
+  if [ "$CLAUDE_SYNCED" -eq 1 ]; then
+    printf 'Linked official Cuebook Skills into %s\n' "$CLAUDE_SKILLS_DIR"
+  fi
+elif [ "$SKILLS_STATUS" = "skipped" ]; then
+  printf 'Skipped official Cuebook Skills installation (--no-skills / CUEBOOK_SKIP_SKILLS=1)\n'
+fi
+
 case ":${PATH:-}:" in
   *":${BIN_DIR}:"*) ;;
   *)
     printf 'Hint: Add %s to your PATH:\n  export PATH="%s:$PATH"\n' "$BIN_DIR" "$BIN_DIR"
     ;;
 esac
+
+printf 'Next steps:\n  cbk auth login   # connect your Cuebook account\n  cbk doctor       # verify CLI, auth, and connectivity\n'

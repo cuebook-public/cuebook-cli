@@ -230,6 +230,24 @@ async function pollUntilResolved(options: {
   }
 }
 
+export function buildVerificationUrlComplete(
+  verificationUrl: string,
+  userCode: string,
+  serverCompleteUrl?: unknown,
+): string {
+  if (typeof serverCompleteUrl === "string" && serverCompleteUrl.trim().length > 0) {
+    return serverCompleteUrl.trim()
+  }
+  try {
+    const parsed = new URL(verificationUrl)
+    parsed.searchParams.set("code", userCode)
+    return parsed.toString()
+  } catch {
+    const sep = verificationUrl.includes("?") ? "&" : "?"
+    return `${verificationUrl}${sep}code=${encodeURIComponent(userCode)}`
+  }
+}
+
 export async function runAuthLogin(
   cmdOptions: AuthLoginCommandOptions,
   deps: AuthFlowDependencies,
@@ -433,6 +451,12 @@ export async function runAuthLogin(
     })
   }
 
+  const verificationUrlComplete = buildVerificationUrlComplete(
+    startBody.verificationUrl,
+    startBody.userCode,
+    startBody.verificationUrlComplete,
+  )
+
   const returnedScopes = Array.isArray(startBody.requestedScopes)
     ? startBody.requestedScopes.filter((s): s is CliScope => typeof s === "string" && isCliScope(s))
     : requestedScopes
@@ -447,6 +471,7 @@ export async function runAuthLogin(
     deviceCode: startBody.deviceCode,
     userCode: startBody.userCode,
     verificationUrl: startBody.verificationUrl,
+    verificationUrlComplete,
     expiresAt: expiresAtIso,
     expiresAtMs,
     intervalSeconds: startBody.intervalSeconds,
@@ -462,6 +487,7 @@ export async function runAuthLogin(
       data: {
         userCode: startBody.userCode,
         verificationUrl: startBody.verificationUrl,
+        verificationUrlComplete,
         expiresInSeconds: startBody.expiresInSeconds,
         intervalSeconds: startBody.intervalSeconds,
         requestedScopes: returnedScopes,
@@ -470,12 +496,12 @@ export async function runAuthLogin(
   }
 
   stderr.write(
-    `Open ${startBody.verificationUrl} in your browser and enter verification code: ${startBody.userCode}\n`,
+    `Open ${verificationUrlComplete} in your browser (verification code: ${startBody.userCode})\n`,
   )
 
   if (!cmdOptions.noBrowser) {
     const opener = deps.openBrowser ?? ((url: string) => openUrlInBrowser(url))
-    await opener(startBody.verificationUrl).catch(() => false)
+    await opener(verificationUrlComplete).catch(() => false)
   }
 
   const maxWaitMs =
