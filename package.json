@@ -1,6 +1,6 @@
 {
   "name": "@cuebook/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Official Cuebook CLI for real-time market intelligence, sourced Cues, filings, smart money, and KOL insights.",
   "type": "module",
   "bin": {
@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "install.sh",
+    "install.ps1",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

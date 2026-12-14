@@ -35,6 +35,7 @@ export interface PendingDeviceAuth {
   deviceCode: string
   userCode: string
   verificationUrl: string
+  verificationUrlComplete?: string
   expiresAt: string
   expiresAtMs: number
   intervalSeconds: number
@@ -297,6 +298,9 @@ export class PendingAuthStore {
           deviceCode: value.deviceCode,
           userCode: value.userCode,
           verificationUrl: value.verificationUrl,
+          ...(typeof value.verificationUrlComplete === "string"
+            ? { verificationUrlComplete: value.verificationUrlComplete }
+            : {}),
           expiresAt: value.expiresAt,
           expiresAtMs: value.expiresAtMs,
           intervalSeconds: value.intervalSeconds,

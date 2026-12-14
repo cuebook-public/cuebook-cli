@@ -1,6 +1,6 @@
 import { CliError } from "./errors.js"
 
-export const VERSION = "0.2.0"
+export const VERSION = "0.3.0"
 export const DEFAULT_SERVER_ORIGIN = "https://cuebook.app"
 export const CLIENT_LABEL = `cbk/${VERSION} ${process.platform}-${process.arch}`
 
@@ -19,6 +19,8 @@ export const CLI_SCOPES = [
   "calendar:read",
   "pack:read",
   "me:read",
+  "watch:read",
+  "watch:write",
 ] as const
 
 export type CliScope = (typeof CLI_SCOPES)[number]
@@ -35,6 +37,7 @@ export const DOMAIN_SCOPES_MAP: Record<string, readonly CliScope[]> = {
   calendar: ["calendar:read"],
   pack: ["pack:read"],
   me: ["me:read"],
+  watch: ["watch:read", "watch:write"],
 }
 
 export function isCliScope(value: string): value is CliScope {

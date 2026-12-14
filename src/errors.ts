@@ -125,10 +125,10 @@ export function mapApiErrorResponse(
     const scopeArg = missingScopes && missingScopes.length > 0 ? missingScopes.join(",") : undefined
     const hint =
       context.credentialSource === "env"
-        ? `Update CUEBOOK_ACCESS_TOKEN or issue a new PAT with required scopes at ${context.serverOrigin}/cli/auth`
+        ? `Update CUEBOOK_ACCESS_TOKEN or issue a new PAT with required scopes${scopeArg ? ` (${scopeArg})` : ""} at ${context.serverOrigin}/cli/auth`
         : scopeArg
-          ? `Run: cbk auth login --scope ${scopeArg}`
-          : "Run: cbk auth login --domain all"
+          ? `Incremental authorization required — run: cbk auth login --scope ${scopeArg}`
+          : "Incremental authorization required — run: cbk auth login --domain all"
     return new CliError(message, {
       exitCode: EXIT_AUTH_OR_SCOPE,
       type: "insufficient_scope",

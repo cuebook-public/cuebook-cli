@@ -4,6 +4,17 @@ All notable changes to Cuebook CLI will be documented here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Added `watch` domain (`watch:read`, `watch:write` scopes) and `portfolio-watch` public skill installation (5 skills total).
+
+### Changed
+
+- Improved `INSUFFICIENT_SCOPE` error guidance with explicit missing scopes and incremental `cbk auth login --scope` hints.
+- Switched `install.sh` and `install.ps1` binary bundle distribution to GitHub Releases (`cuebook-public/cuebook-cli/releases`) with `CUEBOOK_CLI_VERSION`, `CUEBOOK_CLI_RELEASE_REPO`, and `CUEBOOK_CLI_DOWNLOAD_BASE` support, decoupling binary downloads from `CUEBOOK_SERVER_URL`.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
