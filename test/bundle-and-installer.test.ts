@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process"
 import { copyFile, lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -46,7 +48,7 @@ beforeAll(async () => {
 describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => {
   it("keeps runtime dependencies strictly empty and runs cbk.mjs standalone in an isolated directory", async () => {
     const pkgJson = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"))
-    expect(pkgJson.version).toBe("0.2.0")
+    expect(pkgJson.version).toBe("0.3.0")
     expect(pkgJson.dependencies).toEqual({})
 
     const bundleSource = await readFile(join(repoRoot, "dist", "cbk.mjs"), "utf8")
@@ -69,13 +71,36 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
       const shareDir = join(homeDir, ".local", "share", "cuebook")
       const installScript = join(repoRoot, "install.sh")
       const installScriptSource = await readFile(installScript, "utf8")
-      const expectedAnchor = [
-        'RAW_ORIGIN="$',
-        "{CUEBOOK_INSTALL_ORIGIN:-$",
-        '{CUEBOOK_SERVER_URL:-https://cuebook.app}}"',
-      ].join("")
-      expect(installScriptSource).toContain(expectedAnchor)
-      expect(installScriptSource).toContain("CBK_BASE_URL")
+      expect(installScriptSource).toContain(
+        ['CLI_RELEASE_REPO="$', '{CUEBOOK_CLI_RELEASE_REPO:-cuebook-public/cuebook-cli}"'].join(""),
+      )
+      expect(installScriptSource).toContain(
+        ['CLI_VERSION="$', '{CUEBOOK_CLI_VERSION:-latest}"'].join(""),
+      )
+      expect(installScriptSource).toContain("CUEBOOK_CLI_DOWNLOAD_BASE")
+      expect(installScriptSource).toContain(
+        ["https://github.com/$", "{CLI_RELEASE_REPO}/releases/latest/download"].join(""),
+      )
+      expect(installScriptSource).toContain(
+        ["https://github.com/$", "{CLI_RELEASE_REPO}/releases/download/$", "{TAG}"].join(""),
+      )
+      expect(installScriptSource).toContain(
+        ['SERVER_ORIGIN="$', '{CUEBOOK_SERVER_URL:-https://cuebook.app}"'].join(""),
+      )
+      expect(installScriptSource).not.toContain("/cli/cbk.mjs")
+      expect(installScriptSource).not.toContain("/cli/install.sh")
+
+      const readmeSource = await readFile(join(repoRoot, "README.md"), "utf8")
+      expect(readmeSource).toContain(
+        "https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh",
+      )
+      expect(readmeSource).toContain(
+        "https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1",
+      )
+      expect(readmeSource).toContain("CUEBOOK_CLI_VERSION=v0.3.0")
+      expect(readmeSource).not.toContain("/cli/install.sh")
+      expect(readmeSource).not.toContain("/cli/install.ps1")
+      expect(readmeSource).not.toContain("/cli/cbk.mjs")
       const realBundle = join(repoRoot, "dist", "cbk.mjs")
       const realShaFile = join(repoRoot, "dist", "cbk.mjs.sha256")
 
@@ -318,7 +343,201 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     })
   })
 
-  it("ships a valid UTF-8 Windows PowerShell installer (install.ps1) with origin anchor, SHA-256 verification, PATH update, and safe skills install", async () => {
+  it("downloads cbk.mjs over HTTP 302 redirects via CUEBOOK_CLI_DOWNLOAD_BASE, verifies SHA-256, and blocks tampered digests or unsafe release params", async () => {
+    const installScript = join(repoRoot, "install.sh")
+    const realBundleBuf = await readFile(join(repoRoot, "dist", "cbk.mjs"))
+    const realShaBuf = await readFile(join(repoRoot, "dist", "cbk.mjs.sha256"))
+    const visitedPaths: string[] = []
+
+    const server = createServer((req, res) => {
+      const reqUrl = req.url ?? "/"
+      visitedPaths.push(reqUrl)
+      const hostHeader = req.headers.host ?? "127.0.0.1"
+
+      if (reqUrl === "/releases/latest/download/cbk.mjs") {
+        res.writeHead(302, { Location: `http://${hostHeader}/objects/cbk.mjs` })
+        res.end()
+        return
+      }
+      if (reqUrl === "/releases/latest/download/cbk.mjs.sha256") {
+        res.writeHead(302, { Location: `http://${hostHeader}/objects/cbk.mjs.sha256` })
+        res.end()
+        return
+      }
+      if (reqUrl === "/tampered/cbk.mjs") {
+        res.writeHead(302, { Location: `http://${hostHeader}/objects/cbk.mjs` })
+        res.end()
+        return
+      }
+      if (reqUrl === "/tampered/cbk.mjs.sha256") {
+        res.writeHead(302, { Location: `http://${hostHeader}/objects/tampered.sha256` })
+        res.end()
+        return
+      }
+      if (reqUrl === "/objects/cbk.mjs") {
+        res.writeHead(200, { "Content-Type": "application/javascript" })
+        res.end(realBundleBuf)
+        return
+      }
+      if (reqUrl === "/objects/cbk.mjs.sha256") {
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" })
+        res.end(realShaBuf)
+        return
+      }
+      if (reqUrl === "/objects/tampered.sha256") {
+        res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" })
+        res.end(`${"f".repeat(64)}  cbk.mjs\n`)
+        return
+      }
+
+      res.writeHead(404, { "Content-Type": "text/plain" })
+      res.end("Not Found")
+    })
+
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once("error", rejectListen)
+      server.listen(0, "127.0.0.1", () => resolveListen())
+    })
+
+    try {
+      const { port } = server.address() as AddressInfo
+
+      await withTempConfigDir(async (sandbox) => {
+        // 1. Valid 302 redirect download + SHA-256 verification succeeds end-to-end
+        const okHome = join(sandbox, "home-302-ok")
+        const okBin = join(okHome, ".local", "bin")
+        const okShare = join(okHome, ".local", "share", "cuebook")
+        await mkdir(okHome, { recursive: true })
+
+        const okEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          HOME: okHome,
+          CUEBOOK_NODE_BIN: process.execPath,
+          CUEBOOK_INSTALL_DIR: okBin,
+          CUEBOOK_SHARE_DIR: okShare,
+          CUEBOOK_CLI_DOWNLOAD_BASE: `http://127.0.0.1:${port}/releases/latest/download/`,
+          CUEBOOK_SKIP_SKILLS: "1",
+        }
+        delete okEnv.CUEBOOK_BUNDLE_PATH
+        delete okEnv.CUEBOOK_SHA256_PATH
+        delete okEnv.CUEBOOK_EXPECTED_SHA256
+
+        const okRun = await execFileAsync("/bin/sh", [installScript], { env: okEnv })
+        expect(okRun.stdout).toContain(`Installed Cuebook CLI v${VERSION}`)
+        expect(visitedPaths).toContain("/releases/latest/download/cbk.mjs")
+        expect(visitedPaths).toContain("/objects/cbk.mjs")
+        expect(visitedPaths).toContain("/releases/latest/download/cbk.mjs.sha256")
+        expect(visitedPaths).toContain("/objects/cbk.mjs.sha256")
+
+        const installedVer = await execFileAsync(join(okBin, "cbk"), ["--version"], {
+          env: { ...process.env, HOME: okHome },
+        })
+        expect(installedVer.stdout.trim()).toBe(VERSION)
+
+        // 2. Tampered remote SHA-256 digest over 302 redirect must fail closed
+        const badHome = join(sandbox, "home-302-tampered")
+        const badBin = join(badHome, ".local", "bin")
+        const badShare = join(badHome, ".local", "share", "cuebook")
+        await mkdir(badHome, { recursive: true })
+
+        const badEnv: NodeJS.ProcessEnv = {
+          ...okEnv,
+          HOME: badHome,
+          CUEBOOK_INSTALL_DIR: badBin,
+          CUEBOOK_SHARE_DIR: badShare,
+          CUEBOOK_CLI_DOWNLOAD_BASE: `http://127.0.0.1:${port}/tampered`,
+        }
+
+        await expect(execFileAsync("/bin/sh", [installScript], { env: badEnv })).rejects.toThrow(
+          /SHA-256 checksum mismatch/,
+        )
+        await expect(lstat(join(badBin, "cbk"))).rejects.toThrow()
+
+        // 3. Unsafe repo, version traversal, or non-loopback HTTP download base must fail closed
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_RELEASE_REPO: "cuebook-public/../evil",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_RELEASE_REPO/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_VERSION: "../v0.3.0",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_VERSION/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "http://127.0.0.1.evil.example/releases/latest/download",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "http://127.0.0.1:80@evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "https://user:pass@evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "http://127.0.0.1:80.evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_EXPECTED_SHA256: `aaaa${"z".repeat(60)}`,
+            },
+          }),
+        ).rejects.toThrow(/Malformed expected SHA-256 digest/)
+
+        const legacyOriginHome = join(sandbox, "home-legacy-origin")
+        await mkdir(legacyOriginHome, { recursive: true })
+        const legacyEnv: NodeJS.ProcessEnv = {
+          ...okEnv,
+          HOME: legacyOriginHome,
+          CUEBOOK_INSTALL_DIR: join(legacyOriginHome, ".local", "bin"),
+          CUEBOOK_SHARE_DIR: join(legacyOriginHome, ".local", "share", "cuebook"),
+          CUEBOOK_BUNDLE_PATH: join(repoRoot, "dist", "cbk.mjs"),
+          CUEBOOK_SHA256_PATH: join(repoRoot, "dist", "cbk.mjs.sha256"),
+          CUEBOOK_INSTALL_ORIGIN: "https://legacy.example",
+        }
+        delete legacyEnv.CUEBOOK_CLI_DOWNLOAD_BASE
+        const legacyRun = await execFileAsync("/bin/sh", [installScript], { env: legacyEnv })
+        expect(legacyRun.stderr).toContain("CUEBOOK_INSTALL_ORIGIN is deprecated and ignored")
+      })
+    } finally {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    }
+  })
+
+  it("ships a valid UTF-8 Windows PowerShell installer (install.ps1) with GitHub Releases download source, SHA-256 verification, PATH update, and safe skills install", async () => {
     const ps1Path = join(repoRoot, "install.ps1")
     const ps1Buf = await readFile(ps1Path)
     // Pure UTF-8 without BOM and without replacement characters
@@ -326,12 +545,22 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     const ps1Source = ps1Buf.toString("utf8")
     expect(ps1Source).not.toContain("\uFFFD")
 
-    // Origin placeholder & env alignment with install.sh
-    expect(ps1Source).toContain("$RAW_ORIGIN")
-    expect(ps1Source).toContain("https://cuebook.app")
-    expect(ps1Source).toContain("CUEBOOK_INSTALL_ORIGIN")
+    // GitHub Releases download variables & server origin decoupling aligned with install.sh
+    expect(ps1Source).toContain(
+      "https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1",
+    )
+    expect(ps1Source).toContain("CUEBOOK_CLI_RELEASE_REPO")
+    expect(ps1Source).toContain("CUEBOOK_CLI_VERSION")
+    expect(ps1Source).toContain("CUEBOOK_CLI_DOWNLOAD_BASE")
+    expect(ps1Source).toContain("embedded credentials are not allowed")
+    expect(ps1Source).toContain("CUEBOOK_INSTALL_ORIGIN is deprecated and ignored")
     expect(ps1Source).toContain("CUEBOOK_SERVER_URL")
-    expect(ps1Source).toContain("CBK_BASE_URL")
+    expect(ps1Source).toContain("$SERVER_ORIGIN")
+    expect(ps1Source).toContain("https://cuebook.app")
+    expect(ps1Source).toContain("releases/latest/download")
+    expect(ps1Source).toContain("releases/download/$TAG")
+    expect(ps1Source).not.toContain("/cli/install.ps1")
+    expect(ps1Source).not.toContain("/cli/cbk.mjs")
 
     // Node >= 20 check, SHA-256 verification, cmd wrappers (goto without parenthesized %ERRORLEVEL%, CRLF), and array-safe user PATH update
     expect(ps1Source).toContain("Get-FileHash")
