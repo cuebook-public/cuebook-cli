@@ -1,6 +1,7 @@
 # Cuebook CLI (cbk) + Official Skills Windows PowerShell installer
-# Usage: irm https://cuebook.app/cli/install.ps1 | iex
-# Skip skills: $env:CUEBOOK_SKIP_SKILLS = "1"; irm https://cuebook.app/cli/install.ps1 | iex
+# Usage: irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
+# Pin version: $env:CUEBOOK_CLI_VERSION = "v0.3.0"; irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
+# Skip skills: $env:CUEBOOK_SKIP_SKILLS = "1"; irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 
@@ -26,10 +27,13 @@ Options:
   -h, --help               Show this help message.
 
 Environment variables:
-  CUEBOOK_SKIP_SKILLS=1    Same as --no-skills.
-  CUEBOOK_INSTALL_DIR      Target directory for cbk.cmd/cuebook.cmd (default: ~\.local\bin).
-  CUEBOOK_SHARE_DIR        Target directory for cbk.mjs bundle (default: ~\.local\share\cuebook).
-  CUEBOOK_SKILLS_DIR       Target directory for official skills (default: ~\.agents\skills).
+  CUEBOOK_CLI_VERSION        Release version tag to install (default: latest, e.g. v0.3.0).
+  CUEBOOK_CLI_RELEASE_REPO   GitHub owner/repo for CLI releases (default: cuebook-public/cuebook-cli).
+  CUEBOOK_CLI_DOWNLOAD_BASE  Explicit base URL override for cbk.mjs and cbk.mjs.sha256.
+  CUEBOOK_SKIP_SKILLS=1      Same as --no-skills.
+  CUEBOOK_INSTALL_DIR        Target directory for cbk.cmd/cuebook.cmd (default: ~\.local\bin).
+  CUEBOOK_SHARE_DIR          Target directory for cbk.mjs bundle (default: ~\.local\share\cuebook).
+  CUEBOOK_SKILLS_DIR         Target directory for official skills (default: ~\.agents\skills).
 "@
         return
     } else {
@@ -44,16 +48,21 @@ $AGENTS_SKILLS_DIR = if ($env:CUEBOOK_SKILLS_DIR) { $env:CUEBOOK_SKILLS_DIR } el
 $CLAUDE_DIR = Join-Path $USER_HOME ".claude"
 $CLAUDE_SKILLS_DIR = Join-Path $CLAUDE_DIR "skills"
 
-$RAW_ORIGIN = if ($env:CUEBOOK_INSTALL_ORIGIN) {
-    $env:CUEBOOK_INSTALL_ORIGIN
-} elseif ($env:CUEBOOK_SERVER_URL) {
-    $env:CUEBOOK_SERVER_URL
-} elseif ($env:CBK_BASE_URL) {
-    $env:CBK_BASE_URL
+$SERVER_ORIGIN = if ($env:CUEBOOK_SERVER_URL) {
+    $env:CUEBOOK_SERVER_URL.TrimEnd('/')
 } else {
     "https://cuebook.app"
 }
-$INSTALL_ORIGIN = ($RAW_ORIGIN.TrimEnd('/') -replace '/mcp$', '')
+$CLI_RELEASE_REPO = if ($env:CUEBOOK_CLI_RELEASE_REPO) {
+    $env:CUEBOOK_CLI_RELEASE_REPO
+} else {
+    "cuebook-public/cuebook-cli"
+}
+$CLI_VERSION = if ($env:CUEBOOK_CLI_VERSION) {
+    $env:CUEBOOK_CLI_VERSION
+} else {
+    "latest"
+}
 
 $BUNDLE_SOURCE = $env:CUEBOOK_BUNDLE_PATH
 $SHA256_SOURCE = $env:CUEBOOK_SHA256_PATH
@@ -74,6 +83,29 @@ function Fail-Install {
 function Warn-Install {
     param([string]$Message)
     Write-Warning "cbk-install warning: $Message"
+}
+
+if ($CLI_RELEASE_REPO -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $CLI_RELEASE_REPO -match '(^|/)\.\.?(/|$)') {
+    Fail-Install "Invalid CUEBOOK_CLI_RELEASE_REPO '$CLI_RELEASE_REPO' (expected owner/repo with [A-Za-z0-9._-])."
+}
+
+if (-not $CLI_VERSION -or $CLI_VERSION -eq "latest") {
+    $DEFAULT_DOWNLOAD_BASE = "https://github.com/$CLI_RELEASE_REPO/releases/latest/download"
+} else {
+    if ($CLI_VERSION -notmatch '^[A-Za-z0-9._-]+$' -or $CLI_VERSION -eq "." -or $CLI_VERSION -eq "..") {
+        Fail-Install "Invalid CUEBOOK_CLI_VERSION '$CLI_VERSION' (only [A-Za-z0-9._-] allowed)."
+    }
+    $TAG = if ($CLI_VERSION.StartsWith("v")) { $CLI_VERSION } else { "v$CLI_VERSION" }
+    $DEFAULT_DOWNLOAD_BASE = "https://github.com/$CLI_RELEASE_REPO/releases/download/$TAG"
+}
+
+if ($env:CUEBOOK_CLI_DOWNLOAD_BASE) {
+    $DOWNLOAD_BASE = $env:CUEBOOK_CLI_DOWNLOAD_BASE.TrimEnd('/')
+    if ($DOWNLOAD_BASE -match '\s' -or $DOWNLOAD_BASE -notmatch '^(https://.+|http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/.*)?)$') {
+        Fail-Install "Invalid CUEBOOK_CLI_DOWNLOAD_BASE '$($env:CUEBOOK_CLI_DOWNLOAD_BASE)' (must use https://, http://127.0.0.1, or http://localhost)."
+    }
+} else {
+    $DOWNLOAD_BASE = $DEFAULT_DOWNLOAD_BASE
 }
 
 function Invoke-DownloadFile {
@@ -322,12 +354,15 @@ try {
             }
         }
     } else {
-        $BUNDLE_URL = "$INSTALL_ORIGIN/cli/cbk.mjs"
-        $SHA_URL = "$INSTALL_ORIGIN/cli/cbk.mjs.sha256"
+        $BUNDLE_URL = "$DOWNLOAD_BASE/cbk.mjs"
+        $SHA_URL = "$DOWNLOAD_BASE/cbk.mjs.sha256"
         Invoke-DownloadFile -Uri $BUNDLE_URL -OutFile $TMP_BUNDLE
         if (-not $EXPECTED_SHA256) {
             Invoke-DownloadFile -Uri $SHA_URL -OutFile $TMP_SHA
             $EXPECTED_SHA256 = ((Get-Content -LiteralPath $TMP_SHA -TotalCount 1) -split '\s+')[0]
+            if (-not $EXPECTED_SHA256) {
+                Fail-Install "Failed to read SHA-256 digest from $SHA_URL."
+            }
         }
     }
 
@@ -488,7 +523,7 @@ try {
         Write-Host "Added $BIN_DIR to your User PATH (active in this session; open a new terminal for other sessions)."
     }
     Write-Host "Next steps:"
-    Write-Host "  cbk auth login   # connect your Cuebook account"
+    Write-Host "  cbk auth login   # connect your Cuebook account ($SERVER_ORIGIN)"
     Write-Host "  cbk doctor       # verify CLI, auth, and connectivity"
 } finally {
     Cleanup-TempFiles

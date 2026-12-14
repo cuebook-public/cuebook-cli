@@ -1,5 +1,7 @@
 #!/bin/sh
 # Cuebook CLI (cbk) + Official Skills zero-sudo POSIX installer
+# Usage: curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
+# Pin version: CUEBOOK_CLI_VERSION=v0.3.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
 set -eu
 
 SKIP_SKILLS=0
@@ -21,6 +23,9 @@ Options:
   -h, --help    Show this help message.
 
 Environment variables:
+  CUEBOOK_CLI_VERSION          Release version tag to install (default: latest, e.g. v0.3.0).
+  CUEBOOK_CLI_RELEASE_REPO     GitHub owner/repo for CLI releases (default: cuebook-public/cuebook-cli).
+  CUEBOOK_CLI_DOWNLOAD_BASE    Explicit base URL override for cbk.mjs and cbk.mjs.sha256.
   CUEBOOK_SKIP_SKILLS=1        Same as --no-skills.
   CUEBOOK_INSTALL_DIR          Target directory for cbk/cuebook binaries (default: ~/.local/bin).
   CUEBOOK_SHARE_DIR            Target directory for cbk.mjs bundle (default: ~/.local/share/cuebook).
@@ -41,9 +46,10 @@ SHARE_DIR="${CUEBOOK_SHARE_DIR:-${HOME}/.local/share/cuebook}"
 AGENTS_SKILLS_DIR="${CUEBOOK_SKILLS_DIR:-${HOME}/.agents/skills}"
 CLAUDE_DIR="${HOME}/.claude"
 CLAUDE_SKILLS_DIR="${CLAUDE_DIR}/skills"
-CUEBOOK_INSTALL_ORIGIN="${CUEBOOK_INSTALL_ORIGIN:-${CUEBOOK_SERVER_URL:-${CBK_BASE_URL:-}}}"
-RAW_ORIGIN="${CUEBOOK_INSTALL_ORIGIN:-${CUEBOOK_SERVER_URL:-https://cuebook.app}}"
-INSTALL_ORIGIN=$(printf '%s' "$RAW_ORIGIN" | sed 's#/*$##; s#/mcp$##')
+SERVER_ORIGIN="${CUEBOOK_SERVER_URL:-https://cuebook.app}"
+CLI_RELEASE_REPO="${CUEBOOK_CLI_RELEASE_REPO:-cuebook-public/cuebook-cli}"
+CLI_VERSION="${CUEBOOK_CLI_VERSION:-latest}"
+CLI_DOWNLOAD_BASE="${CUEBOOK_CLI_DOWNLOAD_BASE:-}"
 BUNDLE_SOURCE="${CUEBOOK_BUNDLE_PATH:-}"
 SHA256_SOURCE="${CUEBOOK_SHA256_PATH:-}"
 EXPECTED_SHA256="${CUEBOOK_EXPECTED_SHA256:-}"
@@ -59,6 +65,72 @@ err() {
 warn() {
   printf 'cbk-install warning: %s\n' "$*" >&2
 }
+
+validate_release_repo() {
+  repo_val="$1"
+  case "$repo_val" in
+    '' | */*/* | /* | */)
+      return 1
+      ;;
+    */*)
+      repo_owner=${repo_val%%/*}
+      repo_name=${repo_val#*/}
+      case "$repo_owner" in
+        '' | . | .. | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+          return 1
+          ;;
+      esac
+      case "$repo_name" in
+        '' | . | .. | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+          return 1
+          ;;
+      esac
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+if ! validate_release_repo "$CLI_RELEASE_REPO"; then
+  err "Invalid CUEBOOK_CLI_RELEASE_REPO '${CLI_RELEASE_REPO}' (expected owner/repo with [A-Za-z0-9._-])."
+fi
+
+if [ -z "$CLI_VERSION" ] || [ "$CLI_VERSION" = "latest" ]; then
+  DEFAULT_DOWNLOAD_BASE="https://github.com/${CLI_RELEASE_REPO}/releases/latest/download"
+else
+  case "$CLI_VERSION" in
+    . | .. | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*)
+      err "Invalid CUEBOOK_CLI_VERSION '${CLI_VERSION}' (only [A-Za-z0-9._-] allowed)."
+      ;;
+  esac
+  case "$CLI_VERSION" in
+    v*) TAG="$CLI_VERSION" ;;
+    *) TAG="v${CLI_VERSION}" ;;
+  esac
+  DEFAULT_DOWNLOAD_BASE="https://github.com/${CLI_RELEASE_REPO}/releases/download/${TAG}"
+fi
+
+if [ -n "$CLI_DOWNLOAD_BASE" ]; then
+  DOWNLOAD_BASE=$(printf '%s' "$CLI_DOWNLOAD_BASE" | sed 's#/*$##')
+  case "$DOWNLOAD_BASE" in
+    *[[:space:]]*)
+      err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE (whitespace is not allowed)."
+      ;;
+    https://?*)
+      ;;
+    http://127.0.0.1 | http://127.0.0.1:* | http://127.0.0.1/* | \
+    http://localhost | http://localhost:* | http://localhost/* | \
+    http://\[::1\] | http://\[::1\]:* | http://\[::1\]/*)
+      ;;
+    *)
+      err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE '${CLI_DOWNLOAD_BASE}' (must use https://, http://127.0.0.1, or http://localhost)."
+      ;;
+  esac
+else
+  DOWNLOAD_BASE="$DEFAULT_DOWNLOAD_BASE"
+fi
 
 node_major_version() {
   cand="$1"
@@ -165,12 +237,13 @@ if [ -n "$BUNDLE_SOURCE" ]; then
     fi
   fi
 else
-  BUNDLE_URL="${INSTALL_ORIGIN}/cli/cbk.mjs"
-  SHA_URL="${INSTALL_ORIGIN}/cli/cbk.mjs.sha256"
+  BUNDLE_URL="${DOWNLOAD_BASE}/cbk.mjs"
+  SHA_URL="${DOWNLOAD_BASE}/cbk.mjs.sha256"
   download_to_file "$BUNDLE_URL" "$TMP_BUNDLE"
   if [ -z "$EXPECTED_SHA256" ]; then
     download_to_file "$SHA_URL" "$TMP_SHA"
     EXPECTED_SHA256=$(awk '{print $1; exit}' "$TMP_SHA")
+    [ -n "$EXPECTED_SHA256" ] || err "Failed to read SHA-256 digest from ${SHA_URL}."
   fi
 fi
 
@@ -489,4 +562,4 @@ case ":${PATH:-}:" in
     ;;
 esac
 
-printf 'Next steps:\n  cbk auth login   # connect your Cuebook account\n  cbk doctor       # verify CLI, auth, and connectivity\n'
+printf 'Next steps:\n  cbk auth login   # connect your Cuebook account (%s)\n  cbk doctor       # verify CLI, auth, and connectivity\n' "$SERVER_ORIGIN"

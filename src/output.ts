@@ -178,6 +178,7 @@ Domains:
   calendar  Upcoming earnings/corporate events and macro releases
   pack      One-shot workflows: +ticker dossier, +story timeline, +variant check
   me        Personal watchlist and saved Cues
+  watch     Compile, create, list, and stop asset watch sentinels
 
 Global Options:
   --server <url>              Override Cuebook server origin (default: ${DEFAULT_SERVER_ORIGIN})

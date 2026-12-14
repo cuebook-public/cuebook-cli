@@ -41,11 +41,31 @@
 
 ### One-line install (no `sudo`)
 
+macOS / Linux:
+
 ```bash
-curl -fsSL https://cuebook.app/cli/install.sh | sh
+curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
 ```
 
-This verifies the SHA-256 checksum of the single-file bundle (`cbk.mjs`), stores it in `~/.local/share/cuebook/cbk.mjs`, and installs `cbk` (with `cuebook` symlink) in `~/.local/bin`.
+Windows PowerShell:
+
+```powershell
+irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
+```
+
+Optional — pin a specific release version (e.g. `v0.3.0`):
+
+```bash
+# macOS / Linux
+CUEBOOK_CLI_VERSION=v0.3.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell
+$env:CUEBOOK_CLI_VERSION = "v0.3.0"; irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
+```
+
+This verifies the SHA-256 checksum of the single-file bundle (`cbk.mjs`), stores it in `~/.local/share/cuebook/cbk.mjs`, and installs `cbk` (with `cuebook` alias) in `~/.local/bin` along with the 5 official Cuebook Skills.
 
 ### Connect your account
 
@@ -122,6 +142,10 @@ Cuebook CLI fails closed on state-modifying operations:
 | `CUEBOOK_ACCESS_TOKEN` | Provide an externally managed Bearer token (never persisted to disk) |
 | `CUEBOOK_CONFIG_DIR` | Override local config/cache directory (`~/.config/cuebook`) |
 | `CUEBOOK_ALLOW_CUSTOM_SERVER` | Set to `1` to permit sending credentials to a custom HTTPS origin |
+| `CUEBOOK_CLI_VERSION` | Pin a specific CLI release tag during install (default `latest`, e.g. `v0.3.0`) |
+| `CUEBOOK_CLI_RELEASE_REPO` | Override GitHub `owner/repo` for release downloads during install (`cuebook-public/cuebook-cli`) |
+| `CUEBOOK_CLI_DOWNLOAD_BASE` | Override release asset download base URL during install |
+| `CUEBOOK_SKIP_SKILLS` | Set to `1` during install to skip official Cuebook Skills installation |
 
 ## Development
 
