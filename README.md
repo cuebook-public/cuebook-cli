@@ -103,7 +103,7 @@ cbk calendar upcoming --tickers NVDA TSM 0700 --days 14 --json
 
 ## Domains & Scopes
 
-Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` and enforces 9 fine-grained read-only scopes:
+Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` across 10 domains and enforces 11 fine-grained scopes (10 read-only scopes plus confirmation-gated `watch:write`):
 
 | Domain | Scope(s) | Capabilities |
 | --- | --- | --- |
@@ -116,6 +116,7 @@ Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` and enforc
 | `calendar` | `calendar:read` | Upcoming earnings/corporate events, macro economic releases |
 | `pack` | `pack:read` | One-shot research packs (`+ticker`, `+story`, `+variant`) |
 | `me` | `me:read` | Personal watchlist and saved Cues |
+| `watch` | `watch:read`, `watch:write` | Compile watch rules, list sentinels, and create/stop asset watch sentinels (`--yes` gated) |
 
 Request least-privilege scopes at login with `--domain market,filings` or `--scope market:read,smart:read`.
 

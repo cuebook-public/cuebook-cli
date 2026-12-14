@@ -480,6 +480,57 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
             },
           }),
         ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "http://127.0.0.1:80@evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "https://user:pass@evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_CLI_DOWNLOAD_BASE: "http://127.0.0.1:80.evil.example/cli",
+            },
+          }),
+        ).rejects.toThrow(/Invalid CUEBOOK_CLI_DOWNLOAD_BASE/)
+
+        await expect(
+          execFileAsync("/bin/sh", [installScript], {
+            env: {
+              ...okEnv,
+              CUEBOOK_EXPECTED_SHA256: `aaaa${"z".repeat(60)}`,
+            },
+          }),
+        ).rejects.toThrow(/Malformed expected SHA-256 digest/)
+
+        const legacyOriginHome = join(sandbox, "home-legacy-origin")
+        await mkdir(legacyOriginHome, { recursive: true })
+        const legacyEnv: NodeJS.ProcessEnv = {
+          ...okEnv,
+          HOME: legacyOriginHome,
+          CUEBOOK_INSTALL_DIR: join(legacyOriginHome, ".local", "bin"),
+          CUEBOOK_SHARE_DIR: join(legacyOriginHome, ".local", "share", "cuebook"),
+          CUEBOOK_BUNDLE_PATH: join(repoRoot, "dist", "cbk.mjs"),
+          CUEBOOK_SHA256_PATH: join(repoRoot, "dist", "cbk.mjs.sha256"),
+          CUEBOOK_INSTALL_ORIGIN: "https://legacy.example",
+        }
+        delete legacyEnv.CUEBOOK_CLI_DOWNLOAD_BASE
+        const legacyRun = await execFileAsync("/bin/sh", [installScript], { env: legacyEnv })
+        expect(legacyRun.stderr).toContain("CUEBOOK_INSTALL_ORIGIN is deprecated and ignored")
       })
     } finally {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
@@ -501,6 +552,8 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
     expect(ps1Source).toContain("CUEBOOK_CLI_RELEASE_REPO")
     expect(ps1Source).toContain("CUEBOOK_CLI_VERSION")
     expect(ps1Source).toContain("CUEBOOK_CLI_DOWNLOAD_BASE")
+    expect(ps1Source).toContain("embedded credentials are not allowed")
+    expect(ps1Source).toContain("CUEBOOK_INSTALL_ORIGIN is deprecated and ignored")
     expect(ps1Source).toContain("CUEBOOK_SERVER_URL")
     expect(ps1Source).toContain("$SERVER_ORIGIN")
     expect(ps1Source).toContain("https://cuebook.app")

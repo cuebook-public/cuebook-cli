@@ -118,17 +118,36 @@ if [ -n "$CLI_DOWNLOAD_BASE" ]; then
     *[[:space:]]*)
       err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE (whitespace is not allowed)."
       ;;
-    https://?*)
+    *://*@*)
+      err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE (embedded credentials are not allowed)."
       ;;
-    http://127.0.0.1 | http://127.0.0.1:* | http://127.0.0.1/* | \
-    http://localhost | http://localhost:* | http://localhost/* | \
-    http://\[::1\] | http://\[::1\]:* | http://\[::1\]/*)
+    https://[!/?#]*)
+      ;;
+    http://127.0.0.1 | http://127.0.0.1/* | \
+    http://localhost | http://localhost/* | \
+    http://\[::1\] | http://\[::1\]/*)
+      ;;
+    http://127.0.0.1:* | http://localhost:* | http://\[::1\]:*)
+      case "$DOWNLOAD_BASE" in
+        http://127.0.0.1:*) rest=${DOWNLOAD_BASE#http://127.0.0.1:} ;;
+        http://localhost:*) rest=${DOWNLOAD_BASE#http://localhost:} ;;
+        *) rest=${DOWNLOAD_BASE#http://\[::1\]:} ;;
+      esac
+      port_seg=${rest%%/*}
+      case "$port_seg" in
+        '' | *[!0-9]*)
+          err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE '${CLI_DOWNLOAD_BASE}' (must use https://, http://127.0.0.1, or http://localhost)."
+          ;;
+      esac
       ;;
     *)
       err "Invalid CUEBOOK_CLI_DOWNLOAD_BASE '${CLI_DOWNLOAD_BASE}' (must use https://, http://127.0.0.1, or http://localhost)."
       ;;
   esac
 else
+  if [ -n "${CUEBOOK_INSTALL_ORIGIN:-}" ]; then
+    warn "CUEBOOK_INSTALL_ORIGIN is deprecated and ignored; use CUEBOOK_CLI_DOWNLOAD_BASE instead."
+  fi
   DOWNLOAD_BASE="$DEFAULT_DOWNLOAD_BASE"
 fi
 
@@ -257,15 +276,13 @@ fi
 if [ -n "$EXPECTED_SHA256" ]; then
   NORM_EXPECTED=$(printf '%s' "$EXPECTED_SHA256" | tr 'A-F' 'a-f' | tr -d '[:space:]')
   case "$NORM_EXPECTED" in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f]*)
-      if [ "${#NORM_EXPECTED}" -ne 64 ]; then
-        err "Invalid expected SHA-256 digest length."
-      fi
-      ;;
-    *)
+    '' | *[!0-9a-f]*)
       err "Malformed expected SHA-256 digest."
       ;;
   esac
+  if [ "${#NORM_EXPECTED}" -ne 64 ]; then
+    err "Invalid expected SHA-256 digest length."
+  fi
   ACTUAL_SHA=$("$PINNED_NODE" -e 'const fs=require("node:fs"),c=require("node:crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$TMP_BUNDLE")
   if [ "$ACTUAL_SHA" != "$NORM_EXPECTED" ]; then
     err "SHA-256 checksum mismatch for cbk.mjs (expected ${NORM_EXPECTED}, got ${ACTUAL_SHA})."

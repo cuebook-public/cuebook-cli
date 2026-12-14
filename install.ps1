@@ -101,10 +101,17 @@ if (-not $CLI_VERSION -or $CLI_VERSION -eq "latest") {
 
 if ($env:CUEBOOK_CLI_DOWNLOAD_BASE) {
     $DOWNLOAD_BASE = $env:CUEBOOK_CLI_DOWNLOAD_BASE.TrimEnd('/')
-    if ($DOWNLOAD_BASE -match '\s' -or $DOWNLOAD_BASE -notmatch '^(https://.+|http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/.*)?)$') {
+    $parsedDownloadUri = $null
+    if ($DOWNLOAD_BASE -match '^https?://[^/]*@' -or (([System.Uri]::TryCreate($DOWNLOAD_BASE, [System.UriKind]::Absolute, [ref]$parsedDownloadUri)) -and $parsedDownloadUri.UserInfo)) {
+        Fail-Install "Invalid CUEBOOK_CLI_DOWNLOAD_BASE (embedded credentials are not allowed)."
+    }
+    if ($DOWNLOAD_BASE -match '\s' -or $DOWNLOAD_BASE -notmatch '^(https://[^/]+(/.*)?|http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(/.*)?)$') {
         Fail-Install "Invalid CUEBOOK_CLI_DOWNLOAD_BASE '$($env:CUEBOOK_CLI_DOWNLOAD_BASE)' (must use https://, http://127.0.0.1, or http://localhost)."
     }
 } else {
+    if ($env:CUEBOOK_INSTALL_ORIGIN) {
+        Warn-Install "CUEBOOK_INSTALL_ORIGIN is deprecated and ignored; use CUEBOOK_CLI_DOWNLOAD_BASE instead."
+    }
     $DOWNLOAD_BASE = $DEFAULT_DOWNLOAD_BASE
 }
 
