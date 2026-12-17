@@ -1,6 +1,6 @@
 import { CliError } from "./errors.js"
 
-export const VERSION = "0.3.0"
+export const VERSION = "0.4.0"
 export const DEFAULT_SERVER_ORIGIN = "https://cuebook.app"
 export const CLIENT_LABEL = `cbk/${VERSION} ${process.platform}-${process.arch}`
 

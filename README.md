@@ -53,16 +53,16 @@ Windows PowerShell:
 irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
 ```
 
-Optional — pin a specific release version (e.g. `v0.3.0`):
+Optional — pin a specific release version (e.g. `v0.4.0`):
 
 ```bash
 # macOS / Linux
-CUEBOOK_CLI_VERSION=v0.3.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
+CUEBOOK_CLI_VERSION=v0.4.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
 ```
 
 ```powershell
 # Windows PowerShell
-$env:CUEBOOK_CLI_VERSION = "v0.3.0"; irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
+$env:CUEBOOK_CLI_VERSION = "v0.4.0"; irm https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1 | iex
 ```
 
 This verifies the SHA-256 checksum of the single-file bundle (`cbk.mjs`), stores it in `~/.local/share/cuebook/cbk.mjs`, and installs `cbk` (with `cuebook` alias) in `~/.local/bin` along with the 5 official Cuebook Skills.
@@ -103,7 +103,7 @@ cbk calendar upcoming --tickers NVDA TSM 0700 --days 14 --json
 
 ## Domains & Scopes
 
-Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` across 10 domains and enforces 11 fine-grained scopes (10 read-only scopes plus confirmation-gated `watch:write`):
+Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` across 10 domains and enforces 11 fine-grained scopes (10 read-only scopes plus confirmation-gated `watch:write`). `cbk` separates the local CLI client version (`cbk --version`) from the server's dynamic `schemaVersion` (`cbk doctor`, `meta.schemaVersion`): when the server schema evolves (`X-Cuebook-Schema-Version`), `cbk` automatically invalidates and reloads the 5-minute local catalog cache (`catalog-cache.json`).
 
 | Domain | Scope(s) | Capabilities |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Cuebook CLI fails closed on state-modifying operations:
 | `CUEBOOK_ACCESS_TOKEN` | Provide an externally managed Bearer token (never persisted to disk) |
 | `CUEBOOK_CONFIG_DIR` | Override local config/cache directory (`~/.config/cuebook`) |
 | `CUEBOOK_ALLOW_CUSTOM_SERVER` | Set to `1` to permit sending credentials to a custom HTTPS origin |
-| `CUEBOOK_CLI_VERSION` | Pin a specific CLI release tag during install (default `latest`, e.g. `v0.3.0`) |
+| `CUEBOOK_CLI_VERSION` | Pin a specific CLI release tag during install (default `latest`, e.g. `v0.4.0`) |
 | `CUEBOOK_CLI_RELEASE_REPO` | Override GitHub `owner/repo` for release downloads during install (`cuebook-public/cuebook-cli`) |
 | `CUEBOOK_CLI_DOWNLOAD_BASE` | Override release asset download base URL during install |
 | `CUEBOOK_SKIP_SKILLS` | Set to `1` during install to skip official Cuebook Skills installation |

@@ -4,6 +4,16 @@ All notable changes to Cuebook CLI will be documented here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Added response-driven `schemaVersion` drift detection (`X-Cuebook-Schema-Version` header & `invoke` `schemaVersion`) that immediately invalidates and reloads the 5-minute local catalog cache (`catalog-cache.json`) when the server schema evolves, plus `meta.schemaVersion` in command output and dual `cliVersion` / `schemaVersion` reporting in `cbk doctor`.
+
+### Changed
+
+- Changed `cbk schema`, `cbk tools list`, and `--help` to always revalidate against `/api/v1/cli/catalog` via `If-None-Match` (`304 Not Modified`) with offline cache fallback, and added safe read-only argument re-parse recovery on 5-minute schema drift.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
