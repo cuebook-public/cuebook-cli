@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { runAuthLogin, runAuthLogout, runAuthStatus, runWhoami } from "./auth-flow.js"
+import { runAuthLogin, runAuthLogout, runAuthStatus } from "./auth-flow.js"
 import {
   CatalogManager,
   type FetchLike,
@@ -13,10 +13,10 @@ import {
   PendingAuthStore,
   resolveConfigDir,
 } from "./config-store.js"
-import { CLIENT_LABEL, resolveServerOrigin, VERSION } from "./constants.js"
-import { executeDoctor } from "./doctor.js"
+import { CLIENT_LABEL, filterValidCliScopes, resolveServerOrigin, VERSION } from "./constants.js"
+import { executeDoctor, renderDoctorTextReport } from "./doctor.js"
 import { CliError, confirmationRequiredError, EXIT_ERROR, EXIT_OK } from "./errors.js"
-import { performAuthenticatedJsonRequest } from "./http-client.js"
+import { getCliErrorHttpStatus, performAuthenticatedJsonRequest } from "./http-client.js"
 import {
   projectDataFields,
   renderCatalogToolTable,
@@ -38,6 +38,42 @@ import {
 } from "./parser.js"
 import type { RefreshLockOptions } from "./refresh-lock.js"
 import { isRecord } from "./utils.js"
+
+const PARSE_MISMATCH_REVALIDATE_CODES = new Set([
+  "UNEXPECTED_POSITIONAL_ARG",
+  "MISSING_REQUIRED_ARG",
+  "INVALID_ARGUMENT_TYPE",
+])
+
+const REPLAYABLE_SCHEMA_MISMATCH_STATUSES = new Set([400, 404, 409, 422])
+
+function stableJsonStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJsonStringify(item)).join(",")}]`
+  }
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort()
+    return `{${keys
+      .filter((k) => value[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${stableJsonStringify(value[k])}`)
+      .join(",")}}`
+  }
+  return JSON.stringify(value)
+}
+
+function normalizeWhoamiResponseBody(body: unknown): unknown {
+  if (!isRecord(body)) return body
+  const hasScopes = Array.isArray(body.scopes)
+  const hasGrantedScopes = Array.isArray(body.grantedScopes)
+  if (!hasScopes && !hasGrantedScopes) return body
+  return {
+    ...body,
+    ...(hasScopes ? { scopes: filterValidCliScopes(body.scopes as readonly unknown[]) } : {}),
+    ...(hasGrantedScopes
+      ? { grantedScopes: filterValidCliScopes(body.grantedScopes as readonly unknown[]) }
+      : {}),
+  }
+}
 
 export interface CliRuntimeDeps {
   env?: NodeJS.ProcessEnv
@@ -61,6 +97,8 @@ interface InvokeExecutionParams {
   configStore: ConfigStore
   deps: CliRuntimeDeps
   stdout: WritableOutputLike
+  catalogSchemaVersion?: string
+  onSchemaVersionObserved?: (schemaVersion: string) => Promise<void>
 }
 
 async function executeInvokeMethod(params: InvokeExecutionParams): Promise<number> {
@@ -69,7 +107,7 @@ async function executeInvokeMethod(params: InvokeExecutionParams): Promise<numbe
     throw confirmationRequiredError(params.methodId, params.risk)
   }
 
-  const { body } = await performAuthenticatedJsonRequest({
+  const { body, responseSchemaVersion } = await performAuthenticatedJsonRequest({
     serverOrigin: params.serverOrigin,
     method: "POST",
     pathWithQuery: "/api/v1/cli/invoke",
@@ -86,6 +124,7 @@ async function executeInvokeMethod(params: InvokeExecutionParams): Promise<numbe
     fetchImpl: params.deps.fetchImpl,
     now: params.deps.now,
     lockOptions: params.deps.lockOptions,
+    onSchemaVersionObserved: params.onSchemaVersionObserved,
   })
 
   const invokeBody = isRecord(body) ? body : {}
@@ -94,8 +133,23 @@ async function executeInvokeMethod(params: InvokeExecutionParams): Promise<numbe
   const citations = Array.isArray(invokeBody.citations) ? invokeBody.citations : []
   const warnings = Array.isArray(invokeBody.warnings) ? invokeBody.warnings : []
 
+  const bodySchemaVersion =
+    typeof invokeBody.schemaVersion === "string" && invokeBody.schemaVersion.trim().length > 0
+      ? invokeBody.schemaVersion.trim()
+      : undefined
+  const headerSchemaVersion =
+    typeof responseSchemaVersion === "string" && responseSchemaVersion.trim().length > 0
+      ? responseSchemaVersion.trim()
+      : undefined
+  const fallbackCatalogVersion =
+    typeof params.catalogSchemaVersion === "string" && params.catalogSchemaVersion.trim().length > 0
+      ? params.catalogSchemaVersion.trim()
+      : undefined
+  const resolvedSchemaVersion = bodySchemaVersion ?? headerSchemaVersion ?? fallbackCatalogVersion
+
   const meta: Record<string, unknown> = {
     method: typeof invokeBody.method === "string" ? invokeBody.method : params.methodId,
+    ...(resolvedSchemaVersion ? { schemaVersion: resolvedSchemaVersion } : {}),
     ...(typeof invokeBody.asOf === "string" ? { asOf: invokeBody.asOf } : {}),
     ...(typeof invokeBody.accessTier === "string" ? { accessTier: invokeBody.accessTier } : {}),
     ...(invokeBody.dryRun === true || params.globals.dryRun ? { dryRun: true } : {}),
@@ -316,6 +370,10 @@ export async function runCli(
       now: deps.now,
     })
 
+    const onSchemaVersionObserved = async (observedVersion: string): Promise<void> => {
+      await catalogManager.reloadForObservedSchemaVersion(observedVersion)
+    }
+
     const authDeps = {
       serverOrigin,
       configStore,
@@ -394,8 +452,24 @@ export async function runCli(
           code: "UNEXPECTED_POSITIONAL_ARG",
         })
       }
-      const envelope = await runWhoami(authDeps)
-      envelope.data = projectDataFields(envelope.data, globals.fields)
+      const { body } = await performAuthenticatedJsonRequest({
+        serverOrigin,
+        method: "GET",
+        pathWithQuery: "/api/v1/cli/whoami",
+        allowRetry: true,
+        actionLabel: "GET /api/v1/cli/whoami",
+        store: configStore,
+        env,
+        fetchImpl: deps.fetchImpl,
+        now: deps.now,
+        lockOptions: deps.lockOptions,
+        onSchemaVersionObserved,
+      })
+      const envelope: Record<string, unknown> = {
+        ok: true,
+        identity: "user",
+        data: projectDataFields(normalizeWhoamiResponseBody(body), globals.fields),
+      }
       writeEnvelopeOutput(envelope, globals, stdout)
       return EXIT_OK
     }
@@ -410,7 +484,7 @@ export async function runCli(
       if (sub !== "list" || remaining.length > 2) {
         throw new CliError("Usage: cbk tools list", { code: "UNKNOWN_COMMAND" })
       }
-      const catalog = await catalogManager.getCatalog(false)
+      const catalog = await catalogManager.revalidateCatalog()
       if (!globals.json && globals.format === "table") {
         stdout.write(`${renderCatalogToolTable(catalog)}\n`)
         return EXIT_OK
@@ -442,7 +516,7 @@ export async function runCli(
           code: "UNEXPECTED_POSITIONAL_ARG",
         })
       }
-      let catalog = await catalogManager.getCatalog(false)
+      const catalog = await catalogManager.revalidateCatalog()
 
       if (args.length === 0) {
         const domains = Array.from(new Set(catalog.methods.map((m) => m.domain)))
@@ -484,14 +558,7 @@ export async function runCli(
         return null
       }
 
-      let resolved = resolveSchemaTarget()
-      if (!resolved && !catalogManager.hasFetchedLive()) {
-        const refreshed = await catalogManager.refreshOnceIfAllowed()
-        if (refreshed) {
-          catalog = refreshed
-          resolved = resolveSchemaTarget()
-        }
-      }
+      const resolved = resolveSchemaTarget()
 
       if (!resolved) {
         throw new CliError(`Unknown schema target "${args.join(" ")}".`, {
@@ -522,15 +589,15 @@ export async function runCli(
       const callArgs = await parseCallInputArgs({ inline, file })
 
       let risk: MethodRiskLevel = "write"
+      let catalogSchemaVersion: string | undefined
       try {
         let catalog = await catalogManager.getCatalog(false)
+        catalogSchemaVersion = catalog.schemaVersion
         let method = findCatalogMethodById(catalog, methodId)
         if (!method && !catalogManager.hasFetchedLive()) {
-          const refreshed = await catalogManager.refreshOnceIfAllowed()
-          if (refreshed) {
-            catalog = refreshed
-            method = findCatalogMethodById(catalog, methodId)
-          }
+          catalog = await catalogManager.revalidateCatalog()
+          catalogSchemaVersion = catalog.schemaVersion
+          method = findCatalogMethodById(catalog, methodId)
         }
         if (method) {
           risk = method.risk
@@ -554,6 +621,8 @@ export async function runCli(
         configStore,
         deps,
         stdout,
+        catalogSchemaVersion,
+        onSchemaVersionObserved,
       })
     }
 
@@ -645,6 +714,7 @@ export async function runCli(
         fetchImpl: deps.fetchImpl,
         now: deps.now,
         lockOptions: deps.lockOptions,
+        onSchemaVersionObserved,
       })
 
       writeEnvelopeOutput(
@@ -662,7 +732,7 @@ export async function runCli(
     // 7. Meta command: doctor
     if (head === "doctor") {
       if (globals.help) {
-        stdout.write("Usage: cbk doctor [--server <url>]\n")
+        stdout.write("Usage: cbk doctor [--server <url>] [--json] [--format table]\n")
         return EXIT_OK
       }
       if (remaining.length > 1) {
@@ -673,11 +743,16 @@ export async function runCli(
       const diagnosis = await executeDoctor({
         serverOrigin,
         configStore,
+        catalogCacheStore,
         env,
         fetchImpl: deps.fetchImpl,
         now: deps.now,
         lockOptions: deps.lockOptions,
       })
+      if (!globals.json && globals.format === "table") {
+        stdout.write(`${renderDoctorTextReport(diagnosis.envelope)}\n`)
+        return diagnosis.exitCode
+      }
       writeEnvelopeOutput(diagnosis.envelope, globals, stdout)
       return diagnosis.exitCode
     }
@@ -687,14 +762,13 @@ export async function runCli(
     const rawAction = remaining[1]
 
     if (!rawAction || rawAction === "--" || rawAction.startsWith("-")) {
-      let catalog = await catalogManager.getCatalog(globals.help)
+      let catalog = globals.help
+        ? await catalogManager.revalidateCatalog()
+        : await catalogManager.getCatalog(false)
       let domainMethods = catalog.methods.filter((m) => m.domain === domain)
       if (domainMethods.length === 0 && !catalogManager.hasFetchedLive()) {
-        const refreshed = await catalogManager.refreshOnceIfAllowed()
-        if (refreshed) {
-          catalog = refreshed
-          domainMethods = catalog.methods.filter((m) => m.domain === domain)
-        }
+        catalog = await catalogManager.revalidateCatalog()
+        domainMethods = catalog.methods.filter((m) => m.domain === domain)
       }
       if (domainMethods.length === 0) {
         throw new CliError(`Unknown command or domain "${domain}".`, {
@@ -717,15 +791,8 @@ export async function runCli(
     }
 
     if (globals.help) {
-      let catalog = await catalogManager.getCatalog(true)
-      let method = findCatalogMethod(catalog, domain, rawAction)
-      if (!method && !catalogManager.hasFetchedLive()) {
-        const refreshed = await catalogManager.refreshOnceIfAllowed()
-        if (refreshed) {
-          catalog = refreshed
-          method = findCatalogMethod(catalog, domain, rawAction)
-        }
-      }
+      const catalog = await catalogManager.revalidateCatalog()
+      const method = findCatalogMethod(catalog, domain, rawAction)
       if (!method) {
         throw new CliError(`Unknown command "${domain} ${rawAction}".`, {
           code: "UNKNOWN_COMMAND",
@@ -739,11 +806,8 @@ export async function runCli(
     let catalog = await catalogManager.getCatalog(false)
     let method = findCatalogMethod(catalog, domain, rawAction)
     if (!method && !catalogManager.hasFetchedLive()) {
-      const refreshed = await catalogManager.refreshOnceIfAllowed()
-      if (refreshed) {
-        catalog = refreshed
-        method = findCatalogMethod(catalog, domain, rawAction)
-      }
+      catalog = await catalogManager.revalidateCatalog()
+      method = findCatalogMethod(catalog, domain, rawAction)
     }
 
     if (!method) {
@@ -758,32 +822,92 @@ export async function runCli(
     try {
       parsedArgs = parseDynamicMethodArgs(method, actionTokens)
     } catch (error) {
-      if (error instanceof UnknownMethodFlagError && !catalogManager.hasFetchedLive()) {
-        const refreshed = await catalogManager.refreshOnceIfAllowed()
-        const updatedMethod = refreshed
-          ? findCatalogMethod(refreshed, domain, rawAction)
-          : undefined
-        if (updatedMethod) {
-          method = updatedMethod
-          parsedArgs = parseDynamicMethodArgs(method, actionTokens)
-        } else {
-          throw error
+      const shouldRevalidateOnParseError =
+        !catalogManager.hasFetchedLive() &&
+        (error instanceof UnknownMethodFlagError ||
+          (error instanceof CliError && PARSE_MISMATCH_REVALIDATE_CODES.has(error.code)))
+
+      if (shouldRevalidateOnParseError) {
+        const refreshed = await catalogManager.revalidateCatalog()
+        catalog = refreshed
+        const updatedMethod = findCatalogMethod(refreshed, domain, rawAction)
+        if (!updatedMethod) {
+          throw new CliError(
+            `Command "${domain} ${rawAction}" is no longer available in Cuebook schema v${refreshed.schemaVersion}.`,
+            {
+              code: "UNKNOWN_COMMAND",
+              hint: "Run: cbk tools list",
+            },
+          )
         }
+        method = updatedMethod
+        parsedArgs = parseDynamicMethodArgs(method, actionTokens)
       } else {
         throw error
       }
     }
 
-    return await executeInvokeMethod({
-      methodId: method.id,
-      risk: method.risk,
-      args: parsedArgs,
-      globals,
-      serverOrigin,
-      configStore,
-      deps,
-      stdout,
-    })
+    const catalogVersionBeforeInvoke = catalog.schemaVersion
+    try {
+      return await executeInvokeMethod({
+        methodId: method.id,
+        risk: method.risk,
+        args: parsedArgs,
+        globals,
+        serverOrigin,
+        configStore,
+        deps,
+        stdout,
+        catalogSchemaVersion: catalog.schemaVersion,
+        onSchemaVersionObserved,
+      })
+    } catch (error) {
+      const latestCatalog = catalogManager.getObservedReloadedCatalog()
+      if (
+        error instanceof CliError &&
+        latestCatalog !== null &&
+        latestCatalog.schemaVersion !== catalogVersionBeforeInvoke
+      ) {
+        const updatedMethod = findCatalogMethod(latestCatalog, domain, rawAction)
+        if (!updatedMethod) {
+          throw new CliError(
+            `Command "${domain} ${rawAction}" is no longer available in Cuebook schema v${latestCatalog.schemaVersion}.`,
+            {
+              code: "UNKNOWN_COMMAND",
+              hint: "Run: cbk tools list",
+            },
+          )
+        }
+
+        const httpStatus = getCliErrorHttpStatus(error)
+        if (
+          method.risk === "read" &&
+          httpStatus !== undefined &&
+          REPLAYABLE_SCHEMA_MISMATCH_STATUSES.has(httpStatus) &&
+          updatedMethod.risk === "read"
+        ) {
+          const reparsedArgs = parseDynamicMethodArgs(updatedMethod, actionTokens)
+          if (
+            updatedMethod.id !== method.id ||
+            stableJsonStringify(reparsedArgs) !== stableJsonStringify(parsedArgs)
+          ) {
+            return await executeInvokeMethod({
+              methodId: updatedMethod.id,
+              risk: updatedMethod.risk,
+              args: reparsedArgs,
+              globals,
+              serverOrigin,
+              configStore,
+              deps,
+              stdout,
+              catalogSchemaVersion: latestCatalog.schemaVersion,
+              onSchemaVersionObserved,
+            })
+          }
+        }
+      }
+      throw error
+    }
   } catch (error) {
     writeStderrError(error, stderr)
     if (error instanceof CliError) {

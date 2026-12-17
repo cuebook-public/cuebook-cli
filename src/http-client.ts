@@ -237,6 +237,51 @@ export async function resolveValidAccessToken(
   }
 }
 
+export interface HttpAnnotatedCliError extends CliError {
+  httpStatus?: number
+  responseSchemaVersion?: string
+}
+
+export function extractResponseSchemaVersion(
+  response: Response,
+  parsedBody?: unknown,
+): string | undefined {
+  const fromHeader = response.headers.get("x-cuebook-schema-version")?.trim()
+  if (fromHeader) {
+    return fromHeader
+  }
+  if (isRecord(parsedBody) && typeof parsedBody.schemaVersion === "string") {
+    const fromBody = parsedBody.schemaVersion.trim()
+    if (fromBody) {
+      return fromBody
+    }
+  }
+  return undefined
+}
+
+function annotateApiCliError(
+  error: CliError,
+  httpStatus: number,
+  responseSchemaVersion?: string,
+): HttpAnnotatedCliError {
+  const annotated = error as HttpAnnotatedCliError
+  annotated.httpStatus = httpStatus
+  if (responseSchemaVersion !== undefined) {
+    annotated.responseSchemaVersion = responseSchemaVersion
+  }
+  return annotated
+}
+
+export function getCliErrorHttpStatus(error: CliError): number | undefined {
+  const candidate = (error as HttpAnnotatedCliError).httpStatus
+  return typeof candidate === "number" ? candidate : undefined
+}
+
+export function getCliErrorResponseSchemaVersion(error: CliError): string | undefined {
+  const candidate = (error as HttpAnnotatedCliError).responseSchemaVersion
+  return typeof candidate === "string" ? candidate : undefined
+}
+
 export interface AuthenticatedRequestOptions {
   serverOrigin: string
   method: "GET" | "POST" | "DELETE"
@@ -250,11 +295,16 @@ export interface AuthenticatedRequestOptions {
   now?: () => number
   timeoutMs?: number
   lockOptions?: RefreshLockOptions
+  onSchemaVersionObserved?: (schemaVersion: string) => Promise<void>
 }
 
 export async function performAuthenticatedJsonRequest(
   options: AuthenticatedRequestOptions,
-): Promise<{ body: unknown; credentialSource: CredentialSourceKind }> {
+): Promise<{
+  body: unknown
+  credentialSource: CredentialSourceKind
+  responseSchemaVersion?: string
+}> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? 20_000
 
@@ -277,7 +327,9 @@ export async function performAuthenticatedJsonRequest(
   const canPassiveRefresh = (): boolean =>
     auth.source === "file" && auth.profile?.tokenKind === "oauth_session"
 
-  const executeOnce = async (currentAuth: ResolvedAuthToken): Promise<unknown> => {
+  const executeOnce = async (
+    currentAuth: ResolvedAuthToken,
+  ): Promise<{ parsed: unknown; responseSchemaVersion?: string }> => {
     let response: Response
     try {
       response = await fetchImpl(targetUrl.toString(), {
@@ -300,14 +352,25 @@ export async function performAuthenticatedJsonRequest(
     }
 
     const parsed = await parseJsonBodySafe(response)
+    const responseSchemaVersion = extractResponseSchemaVersion(response, parsed)
     if (!response.ok) {
-      throw mapApiErrorResponse(response.status, parsed, {
-        serverOrigin: options.serverOrigin,
-        credentialSource: currentAuth.source,
-        action: options.actionLabel,
-      })
+      if (responseSchemaVersion && options.onSchemaVersionObserved) {
+        await options.onSchemaVersionObserved(responseSchemaVersion)
+      }
+      throw annotateApiCliError(
+        mapApiErrorResponse(response.status, parsed, {
+          serverOrigin: options.serverOrigin,
+          credentialSource: currentAuth.source,
+          action: options.actionLabel,
+        }),
+        response.status,
+        responseSchemaVersion,
+      )
     }
-    return parsed
+    if (responseSchemaVersion && options.onSchemaVersionObserved) {
+      await options.onSchemaVersionObserved(responseSchemaVersion)
+    }
+    return { parsed, responseSchemaVersion }
   }
 
   // Strict idempotency guard: non-read operations NEVER replay the write request!
@@ -316,7 +379,13 @@ export async function performAuthenticatedJsonRequest(
   if (!options.allowRetry) {
     try {
       const result = await executeOnce(auth)
-      return { body: result, credentialSource: auth.source }
+      return {
+        body: result.parsed,
+        credentialSource: auth.source,
+        ...(result.responseSchemaVersion
+          ? { responseSchemaVersion: result.responseSchemaVersion }
+          : {}),
+      }
     } catch (error) {
       if (
         error instanceof CliError &&
@@ -341,7 +410,13 @@ export async function performAuthenticatedJsonRequest(
   // Read operations: allow transient network retries + at most 1 passive refresh replay on 401 ACCESS_TOKEN_EXPIRED.
   try {
     const result = await withTransientRetry(() => executeOnce(auth))
-    return { body: result, credentialSource: auth.source }
+    return {
+      body: result.parsed,
+      credentialSource: auth.source,
+      ...(result.responseSchemaVersion
+        ? { responseSchemaVersion: result.responseSchemaVersion }
+        : {}),
+    }
   } catch (firstError) {
     if (
       firstError instanceof CliError &&
@@ -360,7 +435,13 @@ export async function performAuthenticatedJsonRequest(
       })
       try {
         const replayResult = await withTransientRetry(() => executeOnce(auth))
-        return { body: replayResult, credentialSource: auth.source }
+        return {
+          body: replayResult.parsed,
+          credentialSource: auth.source,
+          ...(replayResult.responseSchemaVersion
+            ? { responseSchemaVersion: replayResult.responseSchemaVersion }
+            : {}),
+        }
       } catch (replayError) {
         if (replayError instanceof CliError) throw replayError
         throw new CliError(

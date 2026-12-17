@@ -154,6 +154,8 @@ export interface CatalogManagerOptions {
 export class CatalogManager {
   private fetchedLive = false
   private liveCatalog: CliCatalog | null = null
+  private observedReloadedCatalog: CliCatalog | null = null
+  private readonly reloadedForVersions = new Set<string>()
   private readonly fetchImpl: FetchLike
   private readonly softTtlMs: number
   private readonly now: () => number
@@ -168,32 +170,129 @@ export class CatalogManager {
     return this.fetchedLive
   }
 
+  getObservedReloadedCatalog(): CliCatalog | null {
+    return this.observedReloadedCatalog
+  }
+
   async getCatalog(forceRefresh = false): Promise<CliCatalog> {
-    if (this.liveCatalog) {
+    if (!forceRefresh && this.liveCatalog) {
       return this.liveCatalog
     }
 
     const cached = await this.options.cacheStore.getEntry(this.options.serverOrigin)
-    const isFresh = cached !== null && this.now() - cached.fetchedAtMs <= this.softTtlMs
+    const isFresh =
+      cached !== null && cached.fetchedAtMs > 0 && this.now() - cached.fetchedAtMs <= this.softTtlMs
 
     if (!forceRefresh && isFresh && cached) {
       return cached.catalog
     }
 
-    return this.fetchLiveOnce(cached ?? undefined)
+    return this.fetchConditionalLive(cached ?? undefined, forceRefresh)
+  }
+
+  async revalidateCatalog(): Promise<CliCatalog> {
+    if (this.fetchedLive && this.liveCatalog) {
+      return this.liveCatalog
+    }
+    const cached = await this.options.cacheStore.getEntry(this.options.serverOrigin)
+    return this.fetchConditionalLive(cached ?? undefined, false)
   }
 
   async refreshOnceIfAllowed(): Promise<CliCatalog | null> {
     if (this.fetchedLive) return this.liveCatalog
-    const cached = await this.options.cacheStore.getEntry(this.options.serverOrigin)
-    return this.fetchLiveOnce(cached ?? undefined)
+    return this.revalidateCatalog()
   }
 
-  private async fetchLiveOnce(cachedEntry?: {
-    catalog: CliCatalog
-    etag?: string
-  }): Promise<CliCatalog> {
-    if (this.fetchedLive && this.liveCatalog) {
+  async reloadForObservedSchemaVersion(remoteSchemaVersion: string): Promise<CliCatalog | null> {
+    const normalizedRemote = remoteSchemaVersion.trim()
+    if (!normalizedRemote) {
+      return null
+    }
+
+    const cached = await this.options.cacheStore.getEntry(this.options.serverOrigin)
+    const localVersion = this.liveCatalog?.schemaVersion ?? cached?.catalog.schemaVersion
+
+    if (!localVersion || localVersion === normalizedRemote) {
+      return this.liveCatalog ?? cached?.catalog ?? null
+    }
+
+    if (this.reloadedForVersions.has(normalizedRemote)) {
+      return this.liveCatalog
+    }
+    this.reloadedForVersions.add(normalizedRemote)
+
+    const url = new URL("/api/v1/cli/catalog", this.options.serverOrigin).toString()
+
+    try {
+      const result = await withTransientRetry(
+        async (): Promise<{ catalog: CliCatalog; etag?: string }> => {
+          const response = await this.fetchImpl(url, {
+            method: "GET",
+            headers: {
+              Accept: "application/json",
+              "Cache-Control": "no-cache",
+              "User-Agent": this.options.userAgent,
+            },
+            signal: AbortSignal.timeout(10_000),
+          })
+
+          const text = await response.text()
+          let parsed: unknown = null
+          if (text) {
+            try {
+              parsed = JSON.parse(text)
+            } catch {
+              parsed = null
+            }
+          }
+          if (!response.ok) {
+            throw mapApiErrorResponse(response.status, parsed, {
+              serverOrigin: this.options.serverOrigin,
+              credentialSource: "none",
+              action: "GET /api/v1/cli/catalog",
+            })
+          }
+          const nextEtag = response.headers.get("etag")?.trim() || undefined
+          return {
+            catalog: validateCatalogPayload(parsed),
+            ...(nextEtag ? { etag: nextEtag } : {}),
+          }
+        },
+      )
+
+      if (result.catalog.schemaVersion === normalizedRemote) {
+        this.liveCatalog = result.catalog
+        this.fetchedLive = true
+        this.observedReloadedCatalog = result.catalog
+        await this.options.cacheStore
+          .setEntry(this.options.serverOrigin, result.catalog, this.now(), result.etag)
+          .catch(() => undefined)
+        return result.catalog
+      }
+
+      // Rolling deploy hit an older pod: expire cache immediately instead of locking stale version for 5m.
+      await this.options.cacheStore
+        .setEntry(this.options.serverOrigin, cached?.catalog ?? result.catalog, 0, undefined)
+        .catch(() => undefined)
+      return null
+    } catch {
+      if (cached?.catalog) {
+        await this.options.cacheStore
+          .setEntry(this.options.serverOrigin, cached.catalog, 0, undefined)
+          .catch(() => undefined)
+      }
+      return null
+    }
+  }
+
+  private async fetchConditionalLive(
+    cachedEntry?: {
+      catalog: CliCatalog
+      etag?: string
+    },
+    ignoreFetchedLiveGate = false,
+  ): Promise<CliCatalog> {
+    if (!ignoreFetchedLiveGate && this.fetchedLive && this.liveCatalog) {
       return this.liveCatalog
     }
     this.fetchedLive = true
@@ -249,12 +348,9 @@ export class CatalogManager {
       )
 
       this.liveCatalog = result.catalog
-      await this.options.cacheStore.setEntry(
-        this.options.serverOrigin,
-        result.catalog,
-        this.now(),
-        result.etag,
-      )
+      await this.options.cacheStore
+        .setEntry(this.options.serverOrigin, result.catalog, this.now(), result.etag)
+        .catch(() => undefined)
       return result.catalog
     } catch (error) {
       if (cachedEntry?.catalog) {

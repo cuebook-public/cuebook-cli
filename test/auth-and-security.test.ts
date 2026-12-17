@@ -4,7 +4,7 @@ import { Readable } from "node:stream"
 import { describe, expect, it } from "vitest"
 import { resolveBrowserCommand } from "../src/browser.js"
 import { CatalogCacheStore, ConfigStore, PendingAuthStore } from "../src/config-store.js"
-import { CLI_SCOPES, resolveServerOrigin } from "../src/constants.js"
+import { CLI_SCOPES, resolveServerOrigin, VERSION } from "../src/constants.js"
 import { jsonResponse, makeSampleCatalog, runCapturedCli, withTempConfigDir } from "./helpers.js"
 
 describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety", () => {
@@ -562,7 +562,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
 
       const helpRes = await runCapturedCli(["--help"], { configDir })
       expect(helpRes.exitCode).toBe(0)
-      expect(helpRes.stdout).toContain("Cuebook CLI (cbk) v0.3.0")
+      expect(helpRes.stdout).toContain(`Cuebook CLI (cbk) v${VERSION}`)
       expect(helpRes.stdout).toContain(
         "  watch     Compile, create, list, and stop asset watch sentinels",
       )

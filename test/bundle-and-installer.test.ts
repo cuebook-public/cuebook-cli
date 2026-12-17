@@ -48,7 +48,7 @@ beforeAll(async () => {
 describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => {
   it("keeps runtime dependencies strictly empty and runs cbk.mjs standalone in an isolated directory", async () => {
     const pkgJson = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"))
-    expect(pkgJson.version).toBe("0.3.0")
+    expect(pkgJson.version).toBe(VERSION)
     expect(pkgJson.dependencies).toEqual({})
 
     const bundleSource = await readFile(join(repoRoot, "dist", "cbk.mjs"), "utf8")
@@ -97,7 +97,7 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
       expect(readmeSource).toContain(
         "https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.ps1",
       )
-      expect(readmeSource).toContain("CUEBOOK_CLI_VERSION=v0.3.0")
+      expect(readmeSource).toContain(`CUEBOOK_CLI_VERSION=v${VERSION}`)
       expect(readmeSource).not.toContain("/cli/install.sh")
       expect(readmeSource).not.toContain("/cli/install.ps1")
       expect(readmeSource).not.toContain("/cli/cbk.mjs")
@@ -467,7 +467,7 @@ describe("Zero-dependency single-file cbk.mjs bundle & POSIX install.sh", () => 
           execFileAsync("/bin/sh", [installScript], {
             env: {
               ...okEnv,
-              CUEBOOK_CLI_VERSION: "../v0.3.0",
+              CUEBOOK_CLI_VERSION: `../v${VERSION}`,
             },
           }),
         ).rejects.toThrow(/Invalid CUEBOOK_CLI_VERSION/)
