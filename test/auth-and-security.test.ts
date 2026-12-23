@@ -4,7 +4,7 @@ import { Readable } from "node:stream"
 import { describe, expect, it } from "vitest"
 import { resolveBrowserCommand } from "../src/browser.js"
 import { CatalogCacheStore, ConfigStore, PendingAuthStore } from "../src/config-store.js"
-import { CLI_SCOPES, resolveServerOrigin } from "../src/constants.js"
+import { CLI_SCOPES, resolveServerOrigin, VERSION } from "../src/constants.js"
 import { jsonResponse, makeSampleCatalog, runCapturedCli, withTempConfigDir } from "./helpers.js"
 
 describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety", () => {
@@ -31,11 +31,13 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
   it("requests all 11 scopes for --domain all, resolves --domain watch, and silently filters unknown scopes from credentials & whoami", async () => {
     await withTempConfigDir(async (configDir) => {
       // 1. --domain all requests the exact 11 scopes; --domain watch maps to watch:read + watch:write; unknown domain fails cleanly
+      const fixedMs = 1_700_000_000_000
       let capturedAllScopes: string[] = []
       const allLogin = await runCapturedCli(
         ["auth", "login", "--domain", "all", "--no-wait", "--json"],
         {
           configDir,
+          now: () => fixedMs,
           fetchImpl: async (_input, init) => {
             const reqBody = JSON.parse(String(init?.body))
             capturedAllScopes = reqBody.requestedScopes
@@ -43,7 +45,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
               deviceCode: "dc_all_scopes_123",
               userCode: "ALL11-SCOP",
               verificationUrl: "https://cuebook.app/cli/auth",
-              expiresAt: "2026-12-03T10:10:00Z",
+              expiresAt: new Date(fixedMs + 600_000).toISOString(),
               expiresInSeconds: 600,
               intervalSeconds: 3,
               requestedScopes: reqBody.requestedScopes,
@@ -59,6 +61,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
         ["auth", "login", "--domain", "watch", "--replace", "--no-wait", "--json"],
         {
           configDir,
+          now: () => fixedMs,
           fetchImpl: async (_input, init) => {
             const reqBody = JSON.parse(String(init?.body))
             capturedWatchScopes = reqBody.requestedScopes
@@ -66,7 +69,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
               deviceCode: "dc_watch_scopes_123",
               userCode: "WTCH-SCOP",
               verificationUrl: "https://cuebook.app/cli/auth",
-              expiresAt: "2026-12-03T10:10:00Z",
+              expiresAt: new Date(fixedMs + 600_000).toISOString(),
               expiresInSeconds: 600,
               intervalSeconds: 3,
               requestedScopes: reqBody.requestedScopes,
@@ -229,7 +232,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
               deviceCode: secretDeviceCode,
               userCode: "WXYZ-6789",
               verificationUrl: "https://cuebook.xyz/cli/auth",
-              expiresAt: "2026-12-02T10:10:00Z",
+              expiresAt: new Date(baseMs + 600_000).toISOString(),
               expiresInSeconds: 600,
               intervalSeconds: 3,
               requestedScopes: reqBody.requestedScopes,
@@ -287,7 +290,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
                 tokenPrefix: "cbk_at_new_ses",
                 grantedScopes: ["market:read", "filings:read"],
                 // Deliberately skewed server wall-clock to verify client uses completeNowMs + 7200*1000
-                accessExpiresAt: "2099-01-01T00:00:00Z",
+                accessExpiresAt: new Date(completeNowMs + 365 * 86_400_000).toISOString(),
                 accessExpiresInSeconds: 7200,
                 refreshExpiresAt: new Date(completeNowMs + 30 * 86400_000).toISOString(),
                 user: { id: "u-1", email: "dev@cuebook.app", handle: "born" },
@@ -511,18 +514,20 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       )
 
       // INSUFFICIENT_SCOPE with stored file credentials emits incremental authorization hint
+      const fixedMs = 1_700_000_000_000
       await new ConfigStore(join(configDir, "credentials.json")).setProfile("https://cuebook.app", {
         tokenKind: "oauth_session",
         tokenId: "019-file-scope",
         accessToken: "cbk_at_file_scope_1234567890",
         refreshToken: "cbk_rt_file_scope_1234567890",
         grantedScopes: ["market:read"],
-        accessExpiresAt: "2099-01-01T00:00:00Z",
-        refreshExpiresAt: "2099-02-01T00:00:00Z",
-        updatedAt: "2026-12-01T00:00:00Z",
+        accessExpiresAt: new Date(fixedMs + 3600_000).toISOString(),
+        refreshExpiresAt: new Date(fixedMs + 30 * 86_400_000).toISOString(),
+        updatedAt: new Date(fixedMs).toISOString(),
       })
       const fileScopeErr = await runCapturedCli(["api", "GET", "/api/v1/cli/whoami"], {
         configDir,
+        now: () => fixedMs,
         fetchImpl: async () =>
           jsonResponse(
             {
@@ -543,6 +548,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
 
       const fileAllDomainErr = await runCapturedCli(["api", "GET", "/api/v1/cli/whoami"], {
         configDir,
+        now: () => fixedMs,
         fetchImpl: async () =>
           jsonResponse(
             {
@@ -562,7 +568,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
 
       const helpRes = await runCapturedCli(["--help"], { configDir })
       expect(helpRes.exitCode).toBe(0)
-      expect(helpRes.stdout).toContain("Cuebook CLI (cbk) v0.3.0")
+      expect(helpRes.stdout).toContain(`Cuebook CLI (cbk) v${VERSION}`)
       expect(helpRes.stdout).toContain(
         "  watch     Compile, create, list, and stop asset watch sentinels",
       )
@@ -787,9 +793,11 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
       )
 
       // 3. Interactive mode prints complete URL + fallback userCode on stderr and opens complete URL in browser
+      const fixedMs = 1_700_000_000_000
       let openedUrl: string | null = null
       const interactiveRes = await runCapturedCli(["auth", "login", "--json"], {
         configDir,
+        now: () => fixedMs,
         openBrowser: async (url) => {
           openedUrl = url
           return true
@@ -813,7 +821,7 @@ describe("Auth Split-Flow, origin guard, write confirmation & zero-retry safety"
             refreshToken: "cbk_rt_interactive_complete_url_5678",
             grantedScopes: ["market:read"],
             accessExpiresInSeconds: 3600,
-            refreshExpiresAt: "2026-12-31T00:00:00Z",
+            refreshExpiresAt: new Date(fixedMs + 30 * 86_400_000).toISOString(),
           })
         },
       })
