@@ -1,7 +1,7 @@
 {
   "name": "@cuebook/cli",
   "version": "0.4.0",
-  "description": "Official Cuebook CLI for real-time market intelligence, sourced Cues, filings, smart money, and KOL insights.",
+  "description": "Official zero-dependency Cuebook CLI for real-time market data, options and crypto derivatives, SEC financials and filings, smart-money and on-chain flows, KOL stances, structured opportunities, and watch sentinels.",
   "type": "module",
   "bin": {
     "cuebook": "./dist/cli.js",
