@@ -169,15 +169,15 @@ Meta Commands:
   doctor                  Run structured connectivity, auth, and Pro subscription diagnostics
 
 Domains:
-  market    Real-time quotes, candles, technicals, flow, and market overview
-  assets    Ticker search, company profile, and 10-K supply chain graph
-  filings   Company announcements and regulatory filings
-  smart     13F holders, Form 4 insider trades, Congress trades, and person profiles
+  market    Quotes, candles, technicals, flow, overview, options, short interest, ETF flows, crypto derivatives, and screener
+  assets    Search, profile, 10-K chain, financials, discussion, lockups, DeFi on-chain, ETFs, comps, Form D private firms, guidance, and estimates
+  filings   Company announcements, regulatory filings, and segmented earnings call transcripts
+  smart     13F holders, Form 4 insiders, Form 144 notices, Congress trades, person profiles, and on-chain whale flows
   kol       Bull/bear stance ratios, recent stance shifts, and KOL track records
-  scout     Hot event clusters, Cue feed, external web search, and Polymarket odds
-  calendar  Upcoming earnings/corporate events and macro releases
+  scout     Hot event clusters, Cue feed, external web search, Polymarket odds, and structured market opportunities
+  calendar  Upcoming earnings/lockups/FDA/corporate catalysts, IPO schedules, macro releases, vintages, and Fed nowcasts
   pack      One-shot workflows: +ticker dossier, +story timeline, +variant check
-  me        Personal watchlist and saved Cues
+  me        Personal watchlist, followed assets & KOLs, and saved Cues
   watch     Compile, create, list, and stop asset watch sentinels
 
 Global Options:

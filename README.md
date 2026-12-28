@@ -11,9 +11,10 @@
 <h1 align="center">Cuebook CLI (<code>cbk</code>) — real-time market intelligence for humans and AI agents</h1>
 
 <p align="center">
-  The official zero-dependency command-line interface for Cuebook. Bring sourced Cues,
-  live market quotes, filings, smart-money flows, KOL stances, and event calendars
-  into Codex, Claude Code, OpenClaw, scripts, or any terminal.
+  The official zero-dependency command-line interface for Cuebook. Bring live market quotes,
+  options and crypto derivatives, SEC financials and call transcripts, 10-K supply chains,
+  smart-money and on-chain flows, KOL stances, structured market opportunities, event calendars,
+  and watch sentinels into Codex, Claude Code, Cursor, Hermes, OpenClaw, scripts, or any terminal.
 </p>
 
 <p align="center">
@@ -107,15 +108,15 @@ Cuebook CLI discovers commands dynamically from `/api/v1/cli/catalog` across 10 
 
 | Domain | Scope(s) | Capabilities |
 | --- | --- | --- |
-| `market` | `market:read` | Real-time quotes, historical candles, technicals, flow, market overview |
-| `assets` | `assets:read` | Asset search, company/crypto profile, 10-K supply chain graph |
-| `filings` | `filings:read` | Corporate announcements and regulatory filings |
-| `smart` | `smart:read` | 13F institutional holders, Form 4 insider trades, Congress trades, person profiles |
-| `kol` | `kol:read` | Bull/bear stance ratios, recent stance reversals, channel track records |
-| `scout` | `scout:read` | Hot event clusters, Cue feed, external web search, Polymarket odds |
-| `calendar` | `calendar:read` | Upcoming earnings/corporate events, macro economic releases |
+| `market` | `market:read` | Real-time quotes, historical candles, technicals, active flow, market overview, US equity/ETF options, short interest & FTDs, ETF flows, crypto perp derivatives, and US equity screener |
+| `assets` | `assets:read` | Asset search, company/crypto profile, 10-K supply chain & corporate stakes, SEC financials, cross-platform discussion, IPO/token lockups, DeFi on-chain metrics, ETF holdings & exposure, peer comps, Form D private companies, forward guidance, and consensus estimates |
+| `filings` | `filings:read` | Corporate announcements, regulatory filings, and segmented earnings call transcripts |
+| `smart` | `smart:read` | 13F institutional holders, Form 4 insider trades, Form 144 proposed sale notices, Congress trades, person profiles, and CEX/Hyperliquid on-chain whale flows |
+| `kol` | `kol:read` | Bull/bear stance ratios, recent stance reversals, and channel track records |
+| `scout` | `scout:read` | Hot event clusters, Cue feed, external web search, Polymarket odds, and structured market opportunities |
+| `calendar` | `calendar:read` | Upcoming earnings, lockups/unlocks, splits, dividends, FDA & corporate events (with option-implied expected moves), IPO schedules, macro releases, ALFRED macro vintages, and Fed macro nowcasts |
 | `pack` | `pack:read` | One-shot research packs (`+ticker`, `+story`, `+variant`) |
-| `me` | `me:read` | Personal watchlist and saved Cues |
+| `me` | `me:read` | Personal watchlist, followed assets & KOLs, and saved Cues |
 | `watch` | `watch:read`, `watch:write` | Compile watch rules, list sentinels, and create/stop asset watch sentinels (`--yes` gated) |
 
 Request least-privilege scopes at login with `--domain market,filings` or `--scope market:read,smart:read`.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Cuebook CLI (cbk) + Official Skills zero-sudo POSIX installer
 # Usage: curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
-# Pin version: CUEBOOK_CLI_VERSION=v0.3.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
+# Pin version: CUEBOOK_CLI_VERSION=v0.4.0 curl -fsSL https://github.com/cuebook-public/cuebook-cli/releases/latest/download/install.sh | sh
 set -eu
 
 SKIP_SKILLS=0
@@ -23,7 +23,7 @@ Options:
   -h, --help    Show this help message.
 
 Environment variables:
-  CUEBOOK_CLI_VERSION          Release version tag to install (default: latest, e.g. v0.3.0).
+  CUEBOOK_CLI_VERSION          Release version tag to install (default: latest, e.g. v0.4.0).
   CUEBOOK_CLI_RELEASE_REPO     GitHub owner/repo for CLI releases (default: cuebook-public/cuebook-cli).
   CUEBOOK_CLI_DOWNLOAD_BASE    Explicit base URL override for cbk.mjs and cbk.mjs.sha256.
   CUEBOOK_SKIP_SKILLS=1        Same as --no-skills.
